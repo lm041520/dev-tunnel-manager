@@ -158,6 +158,19 @@ pub enum IpcRequest {
     AgentDeleteSession {
         session_id: String,
     },
+    /// Reads a local Markdown memory file (`"global"` or `"server:<profile_id>"`).
+    GetMemory {
+        scope: String,
+    },
+    /// Manually saves edited Markdown memory content (redacted before writing).
+    SaveMemoryContent {
+        scope: String,
+        content: String,
+    },
+    /// Uses the configured LLM to deduplicate, prune outdated entries, and compact a memory file.
+    ConsolidateMemory {
+        scope: String,
+    },
     /// Clears persisted lightweight DB query history.
     ClearQueryHistory,
     /// Creates a custom container group for a server profile (persisted in SQLite).
@@ -256,6 +269,11 @@ pub enum IpcResponse {
     },
     TerminalOpened {
         session_id: String,
+    },
+    MemoryContent {
+        scope: String,
+        path: String,
+        content: String,
     },
     ExportedConfig { toml_content: String },
     ImportedProfiles { count: usize },

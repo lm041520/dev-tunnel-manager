@@ -42,11 +42,14 @@ pub fn classify_tool_level(tool_name: &str) -> Option<ToolLevel> {
         | "get_container_logs"
         | "query_docker_disk_usage"
         | "run_preflight"
-        | "run_readonly_db_query" => Some(ToolLevel::L1ReadOnly),
+        | "run_readonly_db_query"
+        | "read_memory"
+        | "search_memory" => Some(ToolLevel::L1ReadOnly),
         "start_tunnel"
         | "stop_tunnel"
         | "docker_start_container"
-        | "docker_restart_container" => Some(ToolLevel::L2Reversible),
+        | "docker_restart_container"
+        | "save_memory" => Some(ToolLevel::L2Reversible),
         "docker_stop_container" | "prune_docker_safe" => Some(ToolLevel::L3HighImpact),
         _ => None,
     }
@@ -202,6 +205,42 @@ pub fn build_tool_schemas() -> Vec<Value> {
                 "required": []
             }),
         ),
+        tool_def(
+            "read_memory",
+            "Read a local Markdown long-term memory file ('global' or 'server:<profile_id>') (L1 read-only).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "description": "'global' or 'server:<profile_id>'" }
+                },
+                "required": ["scope"]
+            }),
+        ),
+        tool_def(
+            "search_memory",
+            "Search across all local Markdown memory files for a keyword (L1 read-only).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Keyword to search in local memory" }
+                },
+                "required": ["query"]
+            }),
+        ),
+        tool_def(
+            "save_memory",
+            "Save or update a durable fact, user preference, or troubleshooting lesson into local Markdown memory (L2 reversible; never store secrets).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "scope": { "type": "string", "description": "'global' for user preferences, or 'server:<profile_id>' for server-specific facts" },
+                    "section": { "type": "string", "enum": ["preferences", "facts", "incidents"] },
+                    "content": { "type": "string", "description": "One concise sentence summarizing the durable fact" },
+                    "replace_old": { "type": "string", "description": "Optional substring of an outdated entry to replace in place" }
+                },
+                "required": ["scope", "section", "content"]
+            }),
+        ),
     ]
 }
 
@@ -345,6 +384,69 @@ impl OpsAgentService {
             let _ = self.store.clear_agent_session_messages(&sid);
         }
         self.messages.write().await.clear();
+    }
+
+    /// On-demand LLM reflection & pruning: deduplicates, removes contradictions/outdated entries,
+    /// and compacts a local Markdown memory file back within budget.
+    pub async fn consolidate_memory(
+        &self,
+        facade: &CoreFacade,
+        scope: &str,
+    ) -> Result<(std::path::PathBuf, String)> {
+        let (_, current_md) = facade.memory().read_scope(scope)?;
+        let snap = facade.snapshot().await;
+        let agent_cfg = snap.config.agent;
+        let base_url = agent_cfg.base_url.trim().trim_end_matches('/').to_string();
+        if base_url.is_empty() {
+            bail!("尚未配置 Agent Base URL");
+        }
+        let is_local_llm = base_url.contains("127.0.0.1") || base_url.contains("localhost");
+        let api_key = agent_cfg
+            .api_key_secret_ref
+            .as_deref()
+            .and_then(|sref| facade.secrets().get(sref).ok())
+            .unwrap_or_default();
+        if api_key.is_empty() && !is_local_llm {
+            bail!("尚未配置 LLM API Key");
+        }
+
+        let endpoint = resolve_chat_completions_url(&base_url);
+        let prompt = format!(
+            "你是运维记忆整理助手。请整理下面的本地 Markdown 记忆文件：\n\
+            1. 严格保留 3 个二级标题：`## 用户偏好`、`## 环境与容器事实`、`## 排障经验`。\n\
+            2. 合并重复条目，剔除已过时或互相矛盾的旧记录（保留最新日期的事实）。\n\
+            3. 每条用 `- [YYYY-MM-DD] 精简一句话` 格式，总长度控制在 1200 字符以内。\n\
+            4. 严禁输出任何密码/Token/密钥，只输出整理后的纯 Markdown 内容，不要加代码块包裹。\n\n\
+            当前内容：\n{current_md}"
+        );
+
+        let body = json!({
+            "model": agent_cfg.model,
+            "messages": [{ "role": "user", "content": prompt }],
+            "temperature": 0.1,
+        });
+
+        let mut req = self.http.post(&endpoint).json(&body);
+        if !api_key.is_empty() {
+            req = req.bearer_auth(&api_key);
+        }
+        let resp = req.send().await.context("请求 LLM 整理记忆失败")?;
+        if !resp.status().is_success() {
+            bail!("LLM 整理记忆返回 HTTP {}", resp.status());
+        }
+        let parsed: ChatCompletionResponse = resp.json().await.context("解析整理结果失败")?;
+        let cleaned = parsed
+            .choices
+            .into_iter()
+            .next()
+            .and_then(|c| c.message.content)
+            .unwrap_or(current_md);
+
+        let secrets_vec = facade.collect_known_secrets().await;
+        let secret_refs: Vec<&str> = secrets_vec.iter().map(String::as_str).collect();
+        facade
+            .memory()
+            .write_scope_sanitized(scope, cleaned.trim(), &secret_refs)
     }
 
     /// Probes the configured (or draft) OpenAI-compatible endpoint with a minimal 1-token request.
@@ -573,14 +675,20 @@ impl OpsAgentService {
         }
         let known_secret_refs: Vec<&str> = known_secret_strings.iter().map(String::as_str).collect();
 
+        let memory_block = facade
+            .memory()
+            .build_prompt_context(default_pid.as_deref());
+
         let system_prompt = format!(
             "You are the built-in DevTunnelManager Ops Agent. \
             Active server profile_id: {}. \
             Strict Rules: \
             1. Keep answers ULTRA-CONCISE: lead with a 2-4 line executive summary (key status + 1-2 actionable next steps). Do NOT output long essays or dump raw logs unless the user explicitly asks for details. \
             2. For casual greetings (e.g. '你好', 'hi'), reply briefly in 1-2 friendly sentences WITHOUT calling any tools. \
-            3. When diagnosing a real issue, call only the minimal necessary allowlisted tools. Never claim you ran raw shell commands.",
-            default_pid.as_deref().unwrap_or("(none)")
+            3. When diagnosing a real issue, call only the minimal necessary allowlisted tools. Never claim you ran raw shell commands. \
+            4. When the user asks you to remember a preference/rule, or when you uncover a reusable server fact/fix, call `save_memory` (never store passwords or secrets).{}",
+            default_pid.as_deref().unwrap_or("(none)"),
+            memory_block
         );
 
         let mut oai_messages: Vec<Value> = vec![json!({
@@ -1012,8 +1120,9 @@ impl OpsAgentService {
                 }
             }
             "prune_docker_safe" => match resolve_pid() {
-                Ok(pid) => match facade.handle_request_boxed(IpcRequest::PruneDockerSafe { profile_id: pid })
-                .await
+                Ok(pid) => match facade
+                    .handle_request_boxed(IpcRequest::PruneDockerSafe { profile_id: pid })
+                    .await
                 {
                     IpcResponse::Ok => {
                         (true, "Completed safe Docker prune (volumes untouched)".to_string())
@@ -1023,6 +1132,47 @@ impl OpsAgentService {
                 },
                 Err(e) => (false, e),
             },
+            "read_memory" => {
+                let scope = args
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("global");
+                match facade.memory().read_scope(scope) {
+                    Ok((_, text)) => (true, text),
+                    Err(err) => (false, format!("{err:#}")),
+                }
+            }
+            "search_memory" => {
+                let q = args
+                    .get("query")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                (true, facade.memory().search(q))
+            }
+            "save_memory" => {
+                let scope = args
+                    .get("scope")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("global");
+                let section = args
+                    .get("section")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("facts");
+                let content = args
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default();
+                let replace_old = args.get("replace_old").and_then(|v| v.as_str());
+                let secrets_vec = facade.collect_known_secrets().await;
+                let secret_refs: Vec<&str> = secrets_vec.iter().map(String::as_str).collect();
+                match facade
+                    .memory()
+                    .upsert_entry(scope, section, content, replace_old, &secret_refs)
+                {
+                    Ok(msg) => (true, msg),
+                    Err(err) => (false, format!("{err:#}")),
+                }
+            }
             _ => (false, format!("Unknown tool '{tool_name}'")),
         };
 

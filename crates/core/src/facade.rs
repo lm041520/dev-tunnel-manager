@@ -18,6 +18,7 @@ use tracing::{info, warn};
 use crate::agent::OpsAgentService;
 use crate::db::DbQueryService;
 use crate::env::{import_from_env_file, inspect_env_file, switch_env_mode};
+use crate::memory::MemoryStore;
 use crate::monitor::MonitorService;
 use crate::secrets::SecretStore;
 use crate::ssh::{
@@ -50,6 +51,7 @@ pub struct CoreFacade {
     agent: Arc<OpsAgentService>,
     terminals: TerminalManager,
     store: Arc<StateStore>,
+    memory: Arc<MemoryStore>,
     secrets: Arc<SecretStore>,
     monitor_view_active: AtomicBool,
     pending_prompts: Arc<RwLock<HashMap<String, PendingPromptEntry>>>,
@@ -132,6 +134,7 @@ impl CoreFacade {
         ));
         let sync = Arc::new(SyncService::new(paths.clone()));
         let store = Arc::new(StateStore::open(&paths.state_db_file)?);
+        let memory = Arc::new(MemoryStore::new(paths.memory_dir.clone()));
         let agent = Arc::new(OpsAgentService::new(store.clone()));
 
         Ok(Arc::new(Self {
@@ -146,6 +149,7 @@ impl CoreFacade {
             agent,
             terminals: TerminalManager::new(),
             store,
+            memory,
             secrets: Arc::new(SecretStore::new()),
             monitor_view_active: AtomicBool::new(false),
             pending_prompts,
@@ -351,6 +355,40 @@ impl CoreFacade {
 
     pub fn secrets(&self) -> &Arc<SecretStore> {
         &self.secrets
+    }
+
+    pub fn memory(&self) -> &Arc<MemoryStore> {
+        &self.memory
+    }
+
+    /// Collects all known secret values from OS keyring so memory & LLM outputs can be scrubbed.
+    pub async fn collect_known_secrets(&self) -> Vec<String> {
+        let cfg = self.config.read().await;
+        let mut out = Vec::new();
+        if let Some(sref) = cfg.agent.api_key_secret_ref.as_deref() {
+            if let Ok(v) = self.secrets.get(sref) {
+                if !v.is_empty() {
+                    out.push(v);
+                }
+            }
+        }
+        for p in &cfg.profiles {
+            for sref in [
+                p.db.pg_password_secret_ref.as_deref(),
+                p.db.redis_password_secret_ref.as_deref(),
+                p.db.neo4j_password_secret_ref.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Ok(v) = self.secrets.get(sref) {
+                    if !v.is_empty() {
+                        out.push(v);
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub async fn snapshot(&self) -> FullSnapshot {
@@ -1070,6 +1108,41 @@ impl CoreFacade {
             IpcRequest::AgentDeleteSession { session_id } => {
                 match self.agent.delete_session(&session_id).await {
                     Ok(()) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::GetMemory { scope } => match self.memory.read_scope(&scope) {
+                Ok((path, content)) => IpcResponse::MemoryContent {
+                    scope,
+                    path: path.display().to_string(),
+                    content,
+                },
+                Err(err) => IpcResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
+            IpcRequest::SaveMemoryContent { scope, content } => {
+                let secrets_vec = self.collect_known_secrets().await;
+                let secret_refs: Vec<&str> = secrets_vec.iter().map(String::as_str).collect();
+                match self
+                    .memory
+                    .write_scope_sanitized(&scope, &content, &secret_refs)
+                {
+                    Ok(_) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::ConsolidateMemory { scope } => {
+                match self.agent.consolidate_memory(self, &scope).await {
+                    Ok((path, content)) => IpcResponse::MemoryContent {
+                        scope,
+                        path: path.display().to_string(),
+                        content,
+                    },
                     Err(err) => IpcResponse::Error {
                         message: format!("{err:#}"),
                     },

@@ -41,6 +41,7 @@ import type {
 import { getDaemonStatus, ipcCall, onDaemonEvent, onDaemonStatus } from "./lib/ipc";
 import { Modal } from "./components/Modal";
 import { LogDrawer } from "./components/LogDrawer";
+import { MemoryDrawer } from "./components/MemoryDrawer";
 import { TerminalDrawer } from "./components/TerminalDrawer";
 import { OverviewView } from "./views/OverviewView";
 import { DockerView } from "./views/DockerView";
@@ -102,6 +103,7 @@ export const App: React.FC = () => {
   } | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
 
@@ -854,6 +856,7 @@ export const App: React.FC = () => {
                 await callAction({ type: "agent_delete_session", session_id: sessionId });
                 fetchSnapshot();
               }}
+              onOpenMemory={() => setMemoryOpen(true)}
               onClear={async () => {
                 await callAction({ type: "agent_clear_history" });
                 fetchSnapshot();
@@ -992,6 +995,15 @@ export const App: React.FC = () => {
           ))}
         </div>
       </Modal>
+
+      {/* Agent Local Markdown Memory Drawer */}
+      <MemoryDrawer
+        open={memoryOpen}
+        activeProfileId={activeProfile?.id}
+        activeProfileName={activeProfile?.name}
+        onClose={() => setMemoryOpen(false)}
+        onToast={showToast}
+      />
 
       {/* Built-In Interactive SSH Terminal Drawer (russh PTY + xterm.js) */}
       <TerminalDrawer

@@ -13,6 +13,7 @@ import {
   Plus,
   History,
   MessageSquare,
+  BookOpen,
 } from "lucide-react";
 import type { AgentChatMessage, AgentConfig, AgentSessionSummary } from "../types";
 import { Modal } from "../components/Modal";
@@ -29,6 +30,7 @@ interface AgentViewProps {
   onNewSession: (profileId: string | undefined) => void;
   onSelectSession: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => void;
+  onOpenMemory: () => void;
   onClear: () => void;
   onSaveConfig: (config: AgentConfig, apiKey?: string) => void;
   onTestConnection: (baseUrl: string, model: string, apiKeyOverride?: string) => void;
@@ -52,6 +54,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
   onNewSession,
   onSelectSession,
   onDeleteSession,
+  onOpenMemory,
   onClear,
   onSaveConfig,
   onTestConnection,
@@ -131,6 +134,17 @@ export const AgentView: React.FC<AgentViewProps> = ({
           >
             <History className="w-3.5 h-3.5" />
             历史 ({sessions.length})
+          </button>
+
+          <button
+            onClick={() => {
+              setHistoryOpen(false);
+              onOpenMemory();
+            }}
+            className="nordic-card inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer"
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            记忆本
           </button>
 
           {messages.length > 0 && (

@@ -3,6 +3,7 @@ pub mod approval;
 pub mod db;
 pub mod env;
 pub mod facade;
+pub mod memory;
 pub mod monitor;
 pub mod secrets;
 pub mod ssh;

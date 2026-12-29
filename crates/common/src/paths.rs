@@ -14,6 +14,7 @@ pub struct AppPaths {
     pub logs_dir: PathBuf,
     pub audit_log_file: PathBuf,
     pub state_db_file: PathBuf,
+    pub memory_dir: PathBuf,
 }
 
 impl AppPaths {
@@ -30,6 +31,7 @@ impl AppPaths {
             snapshots_dir: data_dir.join("snapshots"),
             audit_log_file: logs_dir.join("audit.jsonl"),
             state_db_file: data_dir.join("state.db"),
+            memory_dir: data_dir.join("memory"),
             logs_dir,
             data_dir,
         }
@@ -39,6 +41,7 @@ impl AppPaths {
         std::fs::create_dir_all(&self.data_dir)?;
         std::fs::create_dir_all(&self.snapshots_dir)?;
         std::fs::create_dir_all(&self.logs_dir)?;
+        std::fs::create_dir_all(self.memory_dir.join("servers"))?;
         Ok(())
     }
 }
