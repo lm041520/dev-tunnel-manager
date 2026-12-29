@@ -1,7 +1,10 @@
 use dtm_common::config::AgentConfig;
 use dtm_common::ipc::IpcRequest;
 use dtm_common::models::{AgentChatMessage, AgentRole};
-use egui::{Color32, CornerRadius, Frame, Key, Margin, RichText, ScrollArea, Stroke, Ui, Vec2};
+use egui::{
+    text::LayoutJob, Color32, CornerRadius, FontFamily, FontId, Frame, Key, Margin, RichText,
+    ScrollArea, Stroke, TextFormat, Ui, Vec2,
+};
 use egui_phosphor::regular as icons;
 
 use crate::i18n::Text;
@@ -205,39 +208,40 @@ pub fn render_agent_view(
                                 );
                             }
                             AgentRole::Tool => {
-                                ui.horizontal(|ui| {
-                                    Frame::new()
-                                        .fill(p.bg_subtle)
-                                        .stroke(Stroke::new(1.0_f32, p.border))
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(Margin::symmetric(10, 6))
-                                        .show(ui, |ui| {
-                                            ui.set_max_width(580.0);
-                                            ui.horizontal(|ui| {
-                                                ui.label(
-                                                    RichText::new(icons::WRENCH)
-                                                        .size(12.5)
-                                                        .color(p.accent),
-                                                );
-                                                ui.label(
-                                                    RichText::new(
-                                                        msg.tool_name
-                                                            .as_deref()
-                                                            .unwrap_or("tool"),
-                                                    )
-                                                    .monospace()
-                                                    .size(11.5)
-                                                    .color(p.text_primary),
-                                                );
-                                            });
+                                Frame::new()
+                                    .fill(p.bg_subtle)
+                                    .stroke(Stroke::new(1.0_f32, p.border))
+                                    .corner_radius(CornerRadius::same(8))
+                                    .inner_margin(Margin::symmetric(10, 6))
+                                    .show(ui, |ui| {
+                                        ui.set_max_width(640.0);
+                                        ui.horizontal(|ui| {
                                             ui.label(
+                                                RichText::new(icons::WRENCH)
+                                                    .size(12.5)
+                                                    .color(p.accent),
+                                            );
+                                            ui.label(
+                                                RichText::new(
+                                                    msg.tool_name
+                                                        .as_deref()
+                                                        .unwrap_or("tool"),
+                                                )
+                                                .monospace()
+                                                .size(11.5)
+                                                .color(p.text_primary),
+                                            );
+                                        });
+                                        ui.add(
+                                            egui::Label::new(
                                                 RichText::new(&msg.content)
                                                     .monospace()
                                                     .size(11.0)
                                                     .color(p.text_muted),
-                                            );
-                                        });
-                                });
+                                            )
+                                            .wrap(),
+                                        );
+                                    });
                             }
                             AgentRole::Assistant => {
                                 Frame::new()
@@ -245,12 +249,8 @@ pub fn render_agent_view(
                                     .corner_radius(CornerRadius::same(12))
                                     .inner_margin(Margin::symmetric(14, 10))
                                     .show(ui, |ui| {
-                                        ui.set_max_width(640.0);
-                                        ui.label(
-                                            RichText::new(&msg.content)
-                                                .size(13.0)
-                                                .color(p.text_primary),
-                                        );
+                                        ui.set_max_width(660.0);
+                                        render_markdown(ui, &msg.content, p);
                                     });
                             }
                         }
@@ -610,4 +610,217 @@ pub fn render_agent_modals(
     }
 
     nav_target
+}
+
+/// Lightweight zero-dependency Nordic Studio Markdown renderer for Ops Agent replies.
+/// Supports headings, fenced code blocks, bullet/numbered lists, blockquotes, `**bold**`, and `` `inline code` ``.
+fn render_markdown(ui: &mut Ui, text: &str, p: &Palette) {
+    let mut in_code_block = false;
+    let mut code_lang = String::new();
+    let mut code_lines: Vec<&str> = Vec::new();
+
+    for line in text.lines() {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("```") {
+            if in_code_block {
+                render_code_block(ui, &code_lang, &code_lines.join("\n"), p);
+                code_lines.clear();
+                code_lang.clear();
+                in_code_block = false;
+            } else {
+                in_code_block = true;
+                code_lang = rest.trim().to_string();
+            }
+            continue;
+        }
+
+        if in_code_block {
+            code_lines.push(line);
+            continue;
+        }
+
+        if trimmed.is_empty() {
+            ui.add_space(5.0);
+            continue;
+        }
+
+        if trimmed == "---" || trimmed == "***" {
+            ui.add_space(3.0);
+            let rect = ui.available_rect_before_wrap();
+            ui.painter().line_segment(
+                [
+                    egui::Pos2::new(rect.left(), rect.top()),
+                    egui::Pos2::new(rect.right(), rect.top()),
+                ],
+                Stroke::new(1.0_f32, p.border),
+            );
+            ui.add_space(5.0);
+            continue;
+        }
+
+        if let Some(h) = trimmed.strip_prefix("### ") {
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(bold_text(h, 13.5, p.text_primary)).wrap());
+            continue;
+        }
+        if let Some(h) = trimmed.strip_prefix("## ") {
+            ui.add_space(5.0);
+            ui.add(egui::Label::new(bold_text(h, 14.5, p.text_primary)).wrap());
+            continue;
+        }
+        if let Some(h) = trimmed.strip_prefix("# ") {
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(bold_text(h, 15.5, p.text_primary)).wrap());
+            continue;
+        }
+
+        if let Some(quote) = trimmed.strip_prefix("> ") {
+            Frame::new()
+                .fill(p.bg_card)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(CornerRadius::same(6))
+                .inner_margin(Margin::symmetric(10, 5))
+                .show(ui, |ui| {
+                    ui.add(egui::Label::new(build_inline_markdown_job(quote, 12.5, p.text_secondary, p)).wrap());
+                });
+            ui.add_space(3.0);
+            continue;
+        }
+
+        if let Some(bullet) = trimmed
+            .strip_prefix("- ")
+            .or_else(|| trimmed.strip_prefix("* "))
+            .or_else(|| trimmed.strip_prefix("• "))
+        {
+            ui.horizontal_top(|ui| {
+                ui.add_space(4.0);
+                ui.label(RichText::new("•").size(13.0).color(p.accent));
+                ui.add(egui::Label::new(build_inline_markdown_job(bullet, 13.0, p.text_primary, p)).wrap());
+            });
+            continue;
+        }
+
+        // Ordered list (e.g. "1. item")
+        if let Some((num, rest)) = split_ordered_list(trimmed) {
+            ui.horizontal_top(|ui| {
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("{num}.")).monospace().size(12.0).color(p.accent));
+                ui.add(egui::Label::new(build_inline_markdown_job(rest, 13.0, p.text_primary, p)).wrap());
+            });
+            continue;
+        }
+
+        // Standard paragraph line with inline **bold** and `code`
+        ui.add(egui::Label::new(build_inline_markdown_job(trimmed, 13.0, p.text_primary, p)).wrap());
+    }
+
+    if in_code_block && !code_lines.is_empty() {
+        render_code_block(ui, &code_lang, &code_lines.join("\n"), p);
+    }
+}
+
+fn render_code_block(ui: &mut Ui, lang: &str, code: &str, p: &Palette) {
+    ui.add_space(4.0);
+    Frame::new()
+        .fill(p.bg_card)
+        .stroke(Stroke::new(1.0_f32, p.border))
+        .corner_radius(CornerRadius::same(8))
+        .inner_margin(Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if !lang.is_empty() {
+                ui.label(RichText::new(lang).monospace().size(10.5).color(p.text_muted));
+                ui.add_space(2.0);
+            }
+            ui.add(
+                egui::Label::new(
+                    RichText::new(code)
+                        .monospace()
+                        .size(11.5)
+                        .color(p.text_primary),
+                )
+                .wrap(),
+            );
+        });
+    ui.add_space(4.0);
+}
+
+fn split_ordered_list(line: &str) -> Option<(&str, &str)> {
+    let dot_idx = line.find(". ")?;
+    let prefix = &line[..dot_idx];
+    if !prefix.is_empty() && prefix.len() <= 3 && prefix.chars().all(|c| c.is_ascii_digit()) {
+        Some((prefix, &line[dot_idx + 2..]))
+    } else {
+        None
+    }
+}
+
+fn build_inline_markdown_job(line: &str, size: f32, base_color: Color32, p: &Palette) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let normal_fmt = TextFormat {
+        font_id: FontId::proportional(size),
+        color: base_color,
+        ..Default::default()
+    };
+    let bold_fmt = TextFormat {
+        font_id: FontId::new(size, FontFamily::Name("bold".into())),
+        color: p.text_primary,
+        ..Default::default()
+    };
+    let code_fmt = TextFormat {
+        font_id: FontId::monospace((size - 1.0).max(10.5)),
+        color: p.accent,
+        background: p.bg_card,
+        ..Default::default()
+    };
+
+    let mut rest = line;
+    while !rest.is_empty() {
+        let next_bold = rest.find("**");
+        let next_code = rest.find('`');
+
+        let next_special = match (next_bold, next_code) {
+            (Some(b), Some(c)) => {
+                if b <= c {
+                    Some((b, true))
+                } else {
+                    Some((c, false))
+                }
+            }
+            (Some(b), None) => Some((b, true)),
+            (None, Some(c)) => Some((c, false)),
+            (None, None) => None,
+        };
+
+        let Some((idx, is_bold)) = next_special else {
+            job.append(rest, 0.0, normal_fmt.clone());
+            break;
+        };
+
+        if idx > 0 {
+            job.append(&rest[..idx], 0.0, normal_fmt.clone());
+        }
+
+        if is_bold {
+            let after = &rest[idx + 2..];
+            if let Some(end) = after.find("**") {
+                job.append(&after[..end], 0.0, bold_fmt.clone());
+                rest = &after[end + 2..];
+            } else {
+                job.append("**", 0.0, normal_fmt.clone());
+                rest = after;
+            }
+        } else {
+            let after = &rest[idx + 1..];
+            if let Some(end) = after.find('`') {
+                job.append(&format!(" {} ", &after[..end]), 0.0, code_fmt.clone());
+                rest = &after[end + 1..];
+            } else {
+                job.append("`", 0.0, normal_fmt.clone());
+                rest = after;
+            }
+        }
+    }
+
+    job
 }

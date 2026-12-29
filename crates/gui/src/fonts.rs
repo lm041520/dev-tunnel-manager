@@ -125,6 +125,19 @@ pub fn install_fonts(ctx: &egui::Context) {
         mono_chain.push("sys_mono".into());
     }
 
+    // Optional native emoji fallback (prevents tofu boxes in LLM replies)
+    if let Some((path, bytes)) = load_first_existing(if cfg!(windows) {
+        &[r"C:\Windows\Fonts\seguiemj.ttf", r"C:\Windows\Fonts\seguisym.ttf"]
+    } else {
+        &[]
+    }) {
+        info!(font = path, "Loaded native emoji fallback font");
+        fonts
+            .font_data
+            .insert("sys_emoji".into(), FontData::from_owned(bytes).into());
+        prop_chain.push("sys_emoji".into());
+    }
+
     // Preserve Phosphor icons and default fallbacks at the end of each chain.
     let existing_prop = fonts
         .families
