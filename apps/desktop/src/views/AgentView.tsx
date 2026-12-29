@@ -1,0 +1,349 @@
+import React, { useEffect, useRef, useState } from "react";
+import ReactMarkdown from "react-markdown";
+import remarkGfm from "remark-gfm";
+import {
+  Sparkles,
+  SlidersHorizontal,
+  Trash2,
+  Send,
+  Wrench,
+  Zap,
+  Loader2,
+} from "lucide-react";
+import type { AgentChatMessage, AgentConfig } from "../types";
+import { Modal } from "../components/Modal";
+
+interface AgentViewProps {
+  agentConfig: AgentConfig;
+  messages: AgentChatMessage[];
+  busy: boolean;
+  activeProfileId?: string;
+  onSend: (profileId: string | undefined, message: string) => void;
+  onClear: () => void;
+  onSaveConfig: (config: AgentConfig, apiKey?: string) => void;
+  onTestConnection: (baseUrl: string, model: string, apiKeyOverride?: string) => void;
+}
+
+const QUICK_PROMPTS = [
+  "检查云端服务器内存水位和 Docker 容器健康状况",
+  "列出当前所有 SSH 隧道状态，检查是否有异常或未就绪服务",
+  "检查远端 Docker 磁盘占用，看看有哪些缓存可以安全清理",
+  "运行一次开发环境一键自检并告诉我需要修复什么",
+];
+
+export const AgentView: React.FC<AgentViewProps> = ({
+  agentConfig,
+  messages,
+  busy,
+  activeProfileId,
+  onSend,
+  onClear,
+  onSaveConfig,
+  onTestConnection,
+}) => {
+  const [draft, setDraft] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [baseUrl, setBaseUrl] = useState(agentConfig.base_url);
+  const [model, setModel] = useState(agentConfig.model);
+  const [apiKey, setApiKey] = useState("");
+  const [maxSteps, setMaxSteps] = useState(String(agentConfig.max_tool_steps));
+  const scrollRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (scrollRef.current) {
+      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    }
+  }, [messages.length, busy]);
+
+  const openSettings = () => {
+    setBaseUrl(agentConfig.base_url);
+    setModel(agentConfig.model);
+    setApiKey("");
+    setMaxSteps(String(agentConfig.max_tool_steps));
+    setSettingsOpen(true);
+  };
+
+  const isReady =
+    !!agentConfig.api_key_secret_ref ||
+    agentConfig.base_url.includes("localhost") ||
+    agentConfig.base_url.includes("127.0.0.1");
+
+  const handleSend = () => {
+    const trimmed = draft.trim();
+    if (!trimmed || busy) return;
+    setDraft("");
+    onSend(activeProfileId, trimmed);
+  };
+
+  return (
+    <div className="flex flex-col h-full gap-3.5">
+      {/* Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
+        <div>
+          <div className="flex items-center gap-2">
+            <h1 className="text-[19px] font-semibold tracking-tight">轻量级内置运维 Agent</h1>
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--subtle)] text-[var(--text-secondary)]">
+              {agentConfig.model}
+            </span>
+            <span
+              className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                isReady
+                  ? "bg-emerald-500/12 text-emerald-600"
+                  : "bg-amber-500/12 text-amber-600"
+              }`}
+            >
+              ● {isReady ? "已就绪" : "待配置 Key"}
+            </span>
+          </div>
+          <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
+            白名单结构化 Tool 诊断 · 严禁裸 Shell · L3 高危操作必须弹窗审批 · Ctrl+K 全局呼出
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {messages.length > 0 && (
+            <button
+              onClick={onClear}
+              className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--hover)] transition cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              清空
+            </button>
+          )}
+          <button
+            onClick={openSettings}
+            className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
+          >
+            <SlidersHorizontal className="w-3.5 h-3.5" />
+            API 配置
+          </button>
+        </div>
+      </div>
+
+      {/* Chat Transcript */}
+      <div
+        ref={scrollRef}
+        className="nordic-card rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto space-y-3 select-text"
+      >
+        {messages.length === 0 ? (
+          <div className="h-full flex flex-col items-center justify-center text-center py-8 space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-[var(--accent)]/12 text-[var(--accent)] flex items-center justify-center">
+              <Sparkles className="w-6 h-6" />
+            </div>
+            <div>
+              <h2 className="text-[15px] font-semibold">有什么可以帮你诊断或操作的？</h2>
+              <p className="text-[12.5px] text-[var(--text-muted)] mt-1">
+                点击下方快捷指令，或直接输入自然语言问题
+              </p>
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 max-w-[600px] w-full pt-1">
+              {QUICK_PROMPTS.map((prompt) => (
+                <button
+                  key={prompt}
+                  onClick={() => onSend(activeProfileId, prompt)}
+                  className="nordic-subtle text-left px-3.5 py-2.5 rounded-xl text-[12.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--hover)] transition cursor-pointer"
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <>
+            {messages.map((msg) => {
+              if (msg.role === "user") {
+                return (
+                  <div key={msg.id} className="flex justify-end">
+                    <div className="max-w-[75%] px-4 py-2.5 rounded-2xl rounded-br-md bg-[var(--primary-bg)] text-[var(--primary-fg)] text-[13.5px] leading-relaxed">
+                      {msg.content}
+                    </div>
+                  </div>
+                );
+              }
+              if (msg.role === "tool") {
+                return (
+                  <details
+                    key={msg.id}
+                    className="max-w-[85%] nordic-subtle rounded-xl px-3.5 py-2 text-[12px]"
+                  >
+                    <summary className="flex items-center gap-1.5 font-mono text-[var(--text-primary)] cursor-pointer select-none">
+                      <Wrench className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                      <span className="font-medium">{msg.tool_name || "tool"}</span>
+                      <span className="text-[var(--text-muted)] truncate ml-1">
+                        — 点击查看工具返回详情
+                      </span>
+                    </summary>
+                    <pre className="mt-2 font-mono text-[11.5px] text-[var(--text-secondary)] whitespace-pre-wrap break-all overflow-x-auto">
+                      {msg.content}
+                    </pre>
+                  </details>
+                );
+              }
+              return (
+                <div key={msg.id} className="flex justify-start">
+                  <div className="max-w-[86%] px-4 py-3 rounded-2xl rounded-bl-md nordic-subtle agent-md">
+                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                  </div>
+                </div>
+              );
+            })}
+            {busy && (
+              <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-muted)] px-1">
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
+                <span>Agent 正在调用白名单工具分析中...</span>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Bottom Input */}
+      <div className="nordic-card rounded-2xl p-2.5 flex items-center gap-2 shrink-0">
+        <input
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              handleSend();
+            }
+          }}
+          placeholder="输入运维指令（Enter 发送，如：检查为什么连不上 PG / 查一下云端内存）"
+          className="flex-1 bg-transparent px-2.5 py-1.5 text-[13px] outline-none select-text"
+        />
+        <button
+          disabled={busy || !draft.trim()}
+          onClick={handleSend}
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-45 transition cursor-pointer"
+        >
+          <Send className="w-3.5 h-3.5" />
+          {busy ? "处理中" : "发送"}
+        </button>
+      </div>
+
+      {/* API Settings Modal */}
+      <Modal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        title="运维 Agent · OpenAI 兼容接口配置"
+        subtitle="支持 OpenAI / DeepSeek / 本地 Ollama 等标准接口，密钥仅存系统钥匙串"
+        widthClass="max-w-[500px]"
+      >
+        <div className="space-y-3.5 text-[12.5px]">
+          <div className="flex items-center gap-2">
+            <span className="text-[12px] text-[var(--text-muted)]">快捷预设：</span>
+            <button
+              onClick={() => {
+                setBaseUrl("https://api.openai.com/v1");
+                setModel("gpt-4o-mini");
+              }}
+              className="px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+            >
+              OpenAI
+            </button>
+            <button
+              onClick={() => {
+                setBaseUrl("https://api.deepseek.com");
+                setModel("deepseek-flash");
+              }}
+              className="px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+            >
+              DeepSeek
+            </button>
+            <button
+              onClick={() => {
+                setBaseUrl("http://127.0.0.1:11434/v1");
+                setModel("qwen2.5:7b");
+              }}
+              className="px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+            >
+              Ollama 本地
+            </button>
+          </div>
+
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">Base URL</label>
+            <input
+              value={baseUrl}
+              onChange={(e) => setBaseUrl(e.target.value)}
+              placeholder="https://api.deepseek.com"
+              className="w-full px-3 py-2 rounded-lg nordic-subtle font-mono outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-3">
+            <div className="col-span-2">
+              <label className="block text-[var(--text-secondary)] mb-1">模型名称</label>
+              <input
+                value={model}
+                onChange={(e) => setModel(e.target.value)}
+                placeholder="deepseek-flash"
+                className="w-full px-3 py-2 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[var(--text-secondary)] mb-1">最大工具步数</label>
+              <input
+                value={maxSteps}
+                onChange={(e) => setMaxSteps(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">API Key</label>
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(e) => setApiKey(e.target.value)}
+              placeholder={
+                agentConfig.api_key_secret_ref
+                  ? "已安全托管在系统钥匙串（留空保持不变）"
+                  : "sk-...（将写入系统钥匙串，不落明文）"
+              }
+              className="w-full px-3 py-2 rounded-lg nordic-subtle font-mono outline-none"
+            />
+          </div>
+
+          <div className="flex items-center justify-between pt-3 border-t border-[var(--border)]">
+            <button
+              onClick={() =>
+                onTestConnection(baseUrl.trim(), model.trim(), apiKey.trim() || undefined)
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--accent)]/12 text-[var(--accent)] font-medium hover:bg-[var(--accent)]/20 transition cursor-pointer"
+            >
+              <Zap className="w-3.5 h-3.5" />
+              测试连接
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => setSettingsOpen(false)}
+                className="px-3.5 py-1.5 rounded-lg nordic-subtle cursor-pointer"
+              >
+                取消
+              </button>
+              <button
+                onClick={() => {
+                  onSaveConfig(
+                    {
+                      ...agentConfig,
+                      base_url: baseUrl.trim(),
+                      model: model.trim(),
+                      max_tool_steps: Math.max(1, Math.min(10, parseInt(maxSteps, 10) || 6)),
+                    },
+                    apiKey.trim() || undefined
+                  );
+                  setSettingsOpen(false);
+                }}
+                className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
+              >
+                保存配置
+              </button>
+            </div>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+};

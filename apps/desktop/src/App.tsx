@@ -1,0 +1,1110 @@
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import {
+  LayoutGrid,
+  Layers,
+  ListTree,
+  Database,
+  GitCompare,
+  Sparkles,
+  Plus,
+  Search,
+  Minus,
+  Square,
+  X,
+  Moon,
+  Sun,
+  Rocket,
+  CheckCircle2,
+  AlertCircle,
+  ShieldCheck,
+  Terminal,
+  Power,
+  Plug,
+} from "lucide-react";
+import type {
+  AgentConfig,
+  DbKind,
+  DbQueryResult,
+  DockerDiskUsage,
+  DockerOp,
+  EnvInspectionReport,
+  ExternalToolsConfig,
+  FullSnapshot,
+  PreflightReport,
+  QuerySnippet,
+  ServerProfile,
+  SyncDirection,
+  TunnelRule,
+} from "./types";
+import { getDaemonStatus, ipcCall, onDaemonEvent, onDaemonStatus } from "./lib/ipc";
+import { Modal } from "./components/Modal";
+import { OverviewView } from "./views/OverviewView";
+import { DockerView } from "./views/DockerView";
+import { DiagnosticsView } from "./views/DiagnosticsView";
+import { DataQueryView } from "./views/DataQueryView";
+import { SyncView } from "./views/SyncView";
+import { AgentView } from "./views/AgentView";
+
+type TabId = "overview" | "docker" | "diagnostics" | "data" | "sync" | "agent";
+
+const EMPTY_SNAPSHOT: FullSnapshot = {
+  config: {
+    profiles: [],
+    ui: { theme: "light", language: "zh_cn", auto_launch: false },
+    snippets: [],
+    external_tools: {},
+    agent: {
+      base_url: "https://api.deepseek.com",
+      model: "deepseek-flash",
+      max_tool_steps: 6,
+    },
+  },
+  tunnels: [],
+  metrics: [],
+  containers: [],
+  snapshot_stats: { snapshot_count: 0, max_retained: 5, total_bytes: 0, items: [] },
+  sync_progress: null,
+  pending_prompts: [],
+  recent_logs: [],
+  agent_messages: [],
+  agent_busy: false,
+};
+
+export const App: React.FC = () => {
+  const [connected, setConnected] = useState(false);
+  const [daemonVersion, setDaemonVersion] = useState<string | null>(null);
+  const [snapshot, setSnapshot] = useState<FullSnapshot>(EMPTY_SNAPSHOT);
+  const [activeTab, setActiveTab] = useState<TabId>("overview");
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [dark, setDark] = useState(false);
+  const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
+
+  // Sub-view state & modals
+  const [dockerDisk, setDockerDisk] = useState<DockerDiskUsage | null>(null);
+  const [queryResult, setQueryResult] = useState<DbQueryResult | null>(null);
+  const [queryLoading, setQueryLoading] = useState(false);
+  const [envReport, setEnvReport] = useState<EnvInspectionReport | null>(null);
+  const [preflightModal, setPreflightModal] = useState<PreflightReport | null>(null);
+  const [logsModal, setLogsModal] = useState<{ name: string; logs: string } | null>(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
+  const [cmdQuery, setCmdQuery] = useState("");
+
+  // Add server profile form
+  const [srvName, setSrvName] = useState("");
+  const [srvHost, setSrvHost] = useState("");
+  const [srvUser, setSrvUser] = useState("ubuntu");
+  const [srvPort, setSrvPort] = useState("22");
+  const [srvKey, setSrvKey] = useState("~/.ssh/id_rsa");
+
+  const showToast = useCallback((msg: string, isError = false) => {
+    setToast({ msg, isError });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 4200);
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+  }, [dark]);
+
+  const fetchSnapshot = useCallback(async () => {
+    try {
+      const resp = await ipcCall({ type: "get_snapshot" });
+      if (resp?.type === "snapshot") {
+        setSnapshot(resp as FullSnapshot);
+        setDark(resp.config?.ui?.theme === "dark");
+        setSelectedProfileId((prev) =>
+          prev && resp.config.profiles.some((p: ServerProfile) => p.id === prev)
+            ? prev
+            : resp.config.profiles[0]?.id ?? null
+        );
+      }
+    } catch {
+      // Daemon might still be connecting
+    }
+  }, []);
+
+  useEffect(() => {
+    let unlistenEv: (() => void) | undefined;
+    let unlistenSt: (() => void) | undefined;
+
+    (async () => {
+      const st = await getDaemonStatus();
+      setConnected(st.connected);
+      setDaemonVersion(st.daemon_version ?? null);
+      if (st.connected) fetchSnapshot();
+
+      unlistenSt = await onDaemonStatus((s) => {
+        setConnected(s.connected);
+        setDaemonVersion(s.daemon_version ?? null);
+        if (s.connected) fetchSnapshot();
+        else if (s.error) showToast(s.error, true);
+      });
+
+      unlistenEv = await onDaemonEvent((ev: any) => {
+        switch (ev.type) {
+          case "tunnel_status_changed":
+            setSnapshot((prev) => {
+              const idx = prev.tunnels.findIndex(
+                (t) => t.profile_id === ev.profile_id && t.tunnel_id === ev.tunnel_id
+              );
+              const next = [...prev.tunnels];
+              if (idx >= 0) next[idx] = ev;
+              else next.push(ev);
+              return { ...prev, tunnels: next };
+            });
+            break;
+          case "metrics_updated":
+            setSnapshot((prev) => {
+              const idx = prev.metrics.findIndex((m) => m.profile_id === ev.profile_id);
+              const next = [...prev.metrics];
+              if (idx >= 0) next[idx] = ev;
+              else next.push(ev);
+              return { ...prev, metrics: next };
+            });
+            break;
+          case "containers_updated":
+            setSnapshot((prev) => ({ ...prev, containers: ev.containers }));
+            break;
+          case "diagnostic_log":
+            setSnapshot((prev) => ({
+              ...prev,
+              recent_logs: [...prev.recent_logs.slice(-199), ev],
+            }));
+            break;
+          case "sync_progress_updated":
+            setSnapshot((prev) => ({ ...prev, sync_progress: ev }));
+            if (!ev.is_running) fetchSnapshot();
+            break;
+          case "prompt_added":
+            setSnapshot((prev) => ({
+              ...prev,
+              pending_prompts: [...prev.pending_prompts, ev],
+            }));
+            break;
+          case "prompt_resolved":
+            setSnapshot((prev) => ({
+              ...prev,
+              pending_prompts: prev.pending_prompts.filter((p) => p.id !== ev.prompt_id),
+            }));
+            break;
+          case "agent_message_added":
+            setSnapshot((prev) => ({
+              ...prev,
+              agent_messages: [...prev.agent_messages.slice(-59), ev],
+            }));
+            break;
+          case "agent_busy_changed":
+            setSnapshot((prev) => ({ ...prev, agent_busy: ev.busy }));
+            break;
+          case "alert":
+            showToast(`${ev.title} · ${ev.body}`, true);
+            break;
+          case "idle_container_reminder":
+            showToast(`容器 ${ev.container_name} 已空闲 ${ev.idle_mins} 分钟，可停止释放内存`);
+            break;
+          case "resync_required":
+            fetchSnapshot();
+            break;
+        }
+      });
+    })();
+
+    return () => {
+      unlistenEv?.();
+      unlistenSt?.();
+    };
+  }, [fetchSnapshot, showToast]);
+
+  // Notify daemon when Docker Monitor tab is active (controls on-demand docker stats)
+  useEffect(() => {
+    if (!connected) return;
+    ipcCall({ type: "set_monitor_view_active", active: activeTab === "docker" }).catch(() => {});
+  }, [activeTab, connected]);
+
+  // Global Ctrl+K shortcut
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((v) => !v);
+        setCmdQuery("");
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const activeProfile = useMemo(
+    () =>
+      snapshot.config.profiles.find((p) => p.id === selectedProfileId) ??
+      snapshot.config.profiles[0],
+    [snapshot.config.profiles, selectedProfileId]
+  );
+
+  const activeMetrics = useMemo(
+    () => snapshot.metrics.find((m) => m.profile_id === activeProfile?.id),
+    [snapshot.metrics, activeProfile?.id]
+  );
+
+  const activeTunnelsCount = snapshot.tunnels.filter(
+    (t) => t.state.status === "connected"
+  ).length;
+
+  const memPct =
+    activeMetrics && activeMetrics.mem_total_mb > 0
+      ? (activeMetrics.mem_used_mb / activeMetrics.mem_total_mb) * 100
+      : 0;
+
+  const callAction = async (req: Record<string, unknown>, successMsg?: string) => {
+    try {
+      const resp = await ipcCall(req);
+      if (resp?.type === "error") {
+        showToast(resp.message, true);
+        return null;
+      }
+      if (resp?.type === "port_conflict") {
+        showToast(
+          `端口 ${resp.port} 被 ${resp.process_name} (PID ${resp.pid}) 占用`,
+          true
+        );
+        return null;
+      }
+      if (successMsg) showToast(successMsg);
+      return resp;
+    } catch (e: any) {
+      showToast(String(e), true);
+      return null;
+    }
+  };
+
+  const win = getCurrentWindow();
+  const activePrompt = snapshot.pending_prompts[0];
+
+  const navItem = (
+    id: TabId,
+    label: string,
+    Icon: React.FC<{ className?: string }>,
+    badge?: number
+  ) => {
+    const active = activeTab === id;
+    return (
+      <button
+        onClick={() => setActiveTab(id)}
+        className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] transition cursor-pointer ${
+          active
+            ? "bg-[var(--card)] text-[var(--text-primary)] font-medium shadow-xs"
+            : "text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/5"
+        }`}
+      >
+        <span className="flex items-center gap-2.5">
+          <Icon className={`w-4 h-4 ${active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`} />
+          {label}
+        </span>
+        {badge !== undefined && (
+          <span
+            className={`font-mono text-[11px] font-semibold ${
+              id === "overview" && badge > 0
+                ? "text-emerald-600"
+                : "text-[var(--text-muted)]"
+            }`}
+          >
+            {badge}
+          </span>
+        )}
+      </button>
+    );
+  };
+
+  return (
+    <div className="h-screen w-screen rounded-[14px] overflow-hidden border border-[var(--border-strong)] bg-[var(--canvas)] flex flex-col shadow-2xl">
+      {/* Custom Nordic Titlebar */}
+      <header
+        data-tauri-drag-region
+        className="h-11 px-3.5 flex items-center justify-between border-b border-[var(--border)] bg-[var(--sidebar)]/80 shrink-0"
+      >
+        <div className="flex items-center gap-2.5" data-tauri-drag-region>
+          <div className="w-6 h-6 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center shadow-xs">
+            <Plug className="w-3.5 h-3.5" />
+          </div>
+          <span className="text-[13.5px] font-semibold tracking-tight">
+            DevTunnelManager
+          </span>
+          <span
+            className={`text-[11px] font-mono px-2 py-0.5 rounded-full ${
+              connected
+                ? "bg-emerald-500/12 text-emerald-600"
+                : "bg-rose-500/12 text-rose-600"
+            }`}
+          >
+            ● {connected ? `daemon v${daemonVersion ?? "0.1.0"}` : "离线"}
+          </span>
+
+          <div className="h-4 w-px bg-[var(--border-strong)] mx-1" />
+
+          <select
+            value={activeProfile?.id ?? ""}
+            onChange={(e) => setSelectedProfileId(e.target.value)}
+            className="bg-[var(--card)] border border-[var(--border)] rounded-lg px-2.5 py-1 text-[12px] text-[var(--text-secondary)] outline-none cursor-pointer"
+          >
+            {snapshot.config.profiles.length === 0 ? (
+              <option value="">选择服务器</option>
+            ) : (
+              snapshot.config.profiles.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name} · {p.host}
+                </option>
+              ))
+            )}
+          </select>
+
+          <button
+            onClick={() => setProfileModalOpen(true)}
+            title="新增服务器 Profile"
+            className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+
+          <button
+            onClick={() => {
+              setCmdOpen(true);
+              setCmdQuery("");
+            }}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11.5px] text-[var(--text-muted)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+          >
+            <Search className="w-3.5 h-3.5" />
+            <span className="font-mono">Ctrl+K</span>
+          </button>
+        </div>
+
+        {/* Window controls */}
+        <div className="flex items-center gap-0.5">
+          <button
+            onClick={() => win.minimize()}
+            className="w-8 h-7 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+          >
+            <Minus className="w-3.5 h-3.5" />
+          </button>
+          <button
+            onClick={() => win.toggleMaximize()}
+            className="w-8 h-7 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+          >
+            <Square className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() => win.close()}
+            className="w-8 h-7 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:bg-rose-500 hover:text-white transition cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </header>
+
+      {/* Main Body */}
+      <div className="flex flex-1 min-h-0">
+        {/* Frosted Warm-Stone Sidebar */}
+        <aside className="w-[214px] shrink-0 bg-[var(--sidebar)] border-r border-[var(--border)] p-3 flex flex-col justify-between">
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <div className="px-3 text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                工作区
+              </div>
+              {navItem("overview", "总览与隧道", LayoutGrid, activeTunnelsCount)}
+              {navItem("docker", "容器与磁盘", Layers, snapshot.containers.length)}
+              {navItem("diagnostics", "诊断日志", ListTree)}
+            </div>
+
+            <div className="space-y-1">
+              <div className="px-3 text-[11px] font-medium text-[var(--text-muted)] mb-1">
+                数据与智能
+              </div>
+              {navItem("data", "轻量查库", Database)}
+              {navItem("sync", "数据同步", GitCompare)}
+              {navItem("agent", "运维 Agent", Sparkles)}
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {/* Compact Cloud RAM Widget */}
+            <div className="nordic-card rounded-xl p-3 space-y-1.5">
+              <div className="flex items-center justify-between text-[11.5px]">
+                <span className="text-[var(--text-secondary)]">云端底座内存</span>
+                <span
+                  className={`font-mono font-semibold ${
+                    memPct >= 85
+                      ? "text-rose-600"
+                      : memPct >= 70
+                        ? "text-amber-600"
+                        : "text-emerald-600"
+                  }`}
+                >
+                  {memPct.toFixed(1)}%
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-[var(--subtle)] overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    memPct >= 85
+                      ? "bg-rose-500"
+                      : memPct >= 70
+                        ? "bg-amber-500"
+                        : "bg-emerald-500"
+                  }`}
+                  style={{ width: `${Math.min(100, memPct)}%` }}
+                />
+              </div>
+              <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--text-muted)]">
+                <span>{activeMetrics ? `${activeMetrics.mem_used_mb} MB` : "--"}</span>
+                <span>
+                  {activeMetrics
+                    ? `${(activeMetrics.mem_total_mb / 1024).toFixed(1)} GB`
+                    : "--"}
+                </span>
+              </div>
+            </div>
+
+            {/* Footer Controls */}
+            <div className="flex items-center justify-between px-1 pt-1 border-t border-[var(--border)]">
+              <button
+                onClick={() => {
+                  const nextDark = !dark;
+                  setDark(nextDark);
+                  callAction({
+                    type: "update_ui_config",
+                    ui: {
+                      ...snapshot.config.ui,
+                      theme: nextDark ? "dark" : "light",
+                    },
+                  });
+                }}
+                className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+              >
+                {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+                {dark ? "浅色" : "深色"}
+              </button>
+
+              <button
+                title="开机自启后台守护进程"
+                onClick={() => {
+                  const nextAuto = !snapshot.config.ui.auto_launch;
+                  callAction(
+                    {
+                      type: "update_ui_config",
+                      ui: { ...snapshot.config.ui, auto_launch: nextAuto },
+                    },
+                    nextAuto ? "已开启开机自启" : "已关闭开机自启"
+                  ).then(fetchSnapshot);
+                }}
+                className={`p-1.5 rounded-lg transition cursor-pointer ${
+                  snapshot.config.ui.auto_launch
+                    ? "text-emerald-600 bg-emerald-500/12"
+                    : "text-[var(--text-muted)] hover:bg-black/5"
+                }`}
+              >
+                <Rocket className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </aside>
+
+        {/* Main Content Area */}
+        <main className="flex-1 min-w-0 p-6 overflow-y-auto">
+          {activeTab === "overview" && (
+            <OverviewView
+              profile={activeProfile}
+              metrics={activeMetrics}
+              tunnels={snapshot.tunnels}
+              onStartTunnel={(pid, tid) =>
+                callAction({ type: "start_tunnel", profile_id: pid, tunnel_id: tid })
+              }
+              onStopTunnel={(pid, tid) =>
+                callAction({ type: "stop_tunnel", profile_id: pid, tunnel_id: tid })
+              }
+              onStopAll={() => callAction({ type: "stop_all_tunnels" }, "已断开全部隧道")}
+              onPreflight={async (pid) => {
+                showToast("正在执行 5 步环境自检...");
+                const r = await callAction({ type: "run_preflight", profile_id: pid });
+                if (r?.type === "preflight") setPreflightModal(r);
+              }}
+              onTestConn={async (pid) => {
+                const r = await callAction({ type: "test_connection", profile_id: pid });
+                if (r?.type === "connection_test") {
+                  showToast(`${r.profile_id} · ${r.message}`, !r.ok);
+                }
+              }}
+              onOpenTerminal={(pid) =>
+                callAction({ type: "open_system_terminal", profile_id: pid })
+              }
+              onImportSsh={async () => {
+                const r = await callAction({ type: "import_ssh_config", path: null });
+                if (r?.type === "imported_profiles") {
+                  showToast(`已导入 ${r.count} 个服务器配置`);
+                  fetchSnapshot();
+                }
+              }}
+              onUpsertTunnel={async (pid, rule: TunnelRule) => {
+                await callAction(
+                  { type: "upsert_tunnel", profile_id: pid, rule },
+                  "已保存端口转发规则"
+                );
+                fetchSnapshot();
+              }}
+              onDeleteTunnel={async (pid, tid) => {
+                await callAction(
+                  { type: "delete_tunnel", profile_id: pid, tunnel_id: tid },
+                  "已删除转发规则"
+                );
+                fetchSnapshot();
+              }}
+            />
+          )}
+
+          {activeTab === "docker" && (
+            <DockerView
+              profileId={activeProfile?.id}
+              containers={snapshot.containers}
+              dockerDisk={dockerDisk}
+              onQueryDisk={async (pid) => {
+                const r = await callAction({ type: "query_docker_disk_usage", profile_id: pid });
+                if (r?.type === "docker_disk") setDockerDisk(r);
+              }}
+              onPruneSafe={(pid) =>
+                callAction({ type: "prune_docker_safe", profile_id: pid }, "已完成安全清理")
+              }
+              onDockerAction={(pid, name, op: DockerOp) =>
+                callAction({
+                  type: "docker_action",
+                  profile_id: pid,
+                  container_name: name,
+                  op,
+                })
+              }
+              onViewLogs={async (pid, name) => {
+                const r = await callAction({
+                  type: "get_container_logs",
+                  profile_id: pid,
+                  container_name: name,
+                  tail: 120,
+                });
+                if (r?.type === "container_logs") {
+                  setLogsModal({ name: r.container_name, logs: r.logs });
+                }
+              }}
+            />
+          )}
+
+          {activeTab === "diagnostics" && <DiagnosticsView logs={snapshot.recent_logs} />}
+
+          {activeTab === "data" && (
+            <DataQueryView
+              profile={activeProfile}
+              snippets={snapshot.config.snippets}
+              tools={snapshot.config.external_tools}
+              queryResult={queryResult}
+              envReport={envReport}
+              isLoading={queryLoading}
+              onRunQuery={async (pid, dbKind: DbKind, query, allowWrite) => {
+                setQueryLoading(true);
+                const r = await callAction({
+                  type: "run_db_query",
+                  profile_id: pid,
+                  db_kind: dbKind,
+                  query,
+                  allow_write: allowWrite,
+                });
+                setQueryLoading(false);
+                if (r?.type === "db_query") setQueryResult(r);
+              }}
+              onLaunchClient={(pid, dbKind) =>
+                callAction(
+                  { type: "launch_external_client", profile_id: pid, db_kind: dbKind },
+                  "正在唤起外部客户端..."
+                )
+              }
+              onSaveDbSettings={async (
+                pid,
+                nextProfile,
+                envPath,
+                pgPass,
+                redisPass,
+                neo4jPass,
+                tools: ExternalToolsConfig
+              ) => {
+                await callAction({
+                  type: "upsert_profile",
+                  profile: { ...nextProfile, env_file_path: envPath || null },
+                });
+                await callAction({
+                  type: "save_db_connection",
+                  profile_id: pid,
+                  db: nextProfile.db,
+                  pg_password: pgPass || null,
+                  redis_password: redisPass || null,
+                  neo4j_password: neo4jPass || null,
+                });
+                await callAction({ type: "update_external_tools", tools });
+                showToast("已保存数据库与外联配置");
+                fetchSnapshot();
+              }}
+              onImportEnv={async (pid, envPath) => {
+                const r = await callAction({
+                  type: "import_from_env_file",
+                  profile_id: pid,
+                  env_path: envPath,
+                });
+                if (r?.type === "imported_profiles") {
+                  showToast("已从 .env 反向导入连接配置与密钥链凭据");
+                  fetchSnapshot();
+                }
+              }}
+              onInspectEnv={async (pid) => {
+                const r = await callAction({
+                  type: "inspect_env_file",
+                  profile_id: pid,
+                  env_path: null,
+                });
+                if (r?.type === "env_inspection") {
+                  setEnvReport(r);
+                  showToast(r.summary);
+                }
+              }}
+              onSwitchEnv={(pid, toCloud) =>
+                callAction(
+                  { type: "switch_env_mode", profile_id: pid, to_cloud: toCloud },
+                  toCloud ? "已切换至云端底座模式（已备份 .env.bak）" : "已切换至本地 Docker 模式"
+                )
+              }
+              onSaveSnippet={async (snippet: QuerySnippet) => {
+                await callAction({ type: "upsert_snippet", snippet });
+                fetchSnapshot();
+              }}
+              onToast={showToast}
+            />
+          )}
+
+          {activeTab === "sync" && (
+            <SyncView
+              profile={activeProfile}
+              progress={snapshot.sync_progress}
+              snapshotStats={snapshot.snapshot_stats}
+              onStartSync={(pid, direction: SyncDirection, pg, neo4j, redis) =>
+                callAction(
+                  {
+                    type: "start_sync",
+                    profile_id: pid,
+                    direction,
+                    include_postgres: pg,
+                    include_neo4j: neo4j,
+                    include_redis: redis,
+                  },
+                  "已启动数据同步任务"
+                )
+              }
+              onCancelSync={() =>
+                callAction({ type: "cancel_sync" }, "已发送取消信号，正在善后清理...")
+              }
+              onRollback={async (pid, snapId) => {
+                await callAction(
+                  { type: "rollback_snapshot", profile_id: pid, snapshot_id: snapId },
+                  "本地快照回滚完成"
+                );
+                fetchSnapshot();
+              }}
+              onSaveSyncConfig={async (updated) => {
+                await callAction({ type: "upsert_profile", profile: updated }, "同步容器映射已保存");
+                fetchSnapshot();
+              }}
+              onRefresh={fetchSnapshot}
+              onToast={showToast}
+            />
+          )}
+
+          {activeTab === "agent" && (
+            <AgentView
+              agentConfig={snapshot.config.agent}
+              messages={snapshot.agent_messages}
+              busy={snapshot.agent_busy}
+              activeProfileId={activeProfile?.id}
+              onSend={(pid, message) =>
+                callAction({
+                  type: "agent_send_message",
+                  profile_id: pid ?? null,
+                  message,
+                })
+              }
+              onClear={async () => {
+                await callAction({ type: "agent_clear_history" });
+                fetchSnapshot();
+              }}
+              onSaveConfig={async (config: AgentConfig, apiKey) => {
+                await callAction(
+                  { type: "save_agent_config", config, api_key: apiKey ?? null },
+                  "Agent API 配置已保存"
+                );
+                fetchSnapshot();
+              }}
+              onTestConnection={async (baseUrl, model, apiKeyOverride) => {
+                showToast("正在测试 LLM 连接...");
+                const r = await callAction({
+                  type: "test_agent_connection",
+                  base_url: baseUrl,
+                  model,
+                  api_key_override: apiKeyOverride ?? null,
+                });
+                if (r?.type === "connection_test") {
+                  showToast(r.message, !r.ok);
+                }
+              }}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Global Security Confirmation Modal */}
+      <Modal
+        open={!!activePrompt}
+        onClose={() =>
+          activePrompt &&
+          callAction({
+            type: "resolve_prompt",
+            prompt_id: activePrompt.id,
+            approved: false,
+          })
+        }
+        title="安全确认"
+        widthClass="max-w-[460px]"
+      >
+        {activePrompt && (
+          <div className="space-y-3 text-[13px]">
+            {activePrompt.detail.kind === "host_key_verify" ? (
+              <>
+                <span
+                  className={`inline-block px-2.5 py-0.5 rounded-full text-[11.5px] font-medium ${
+                    activePrompt.detail.fingerprint_changed
+                      ? "bg-rose-500/15 text-rose-600"
+                      : "bg-amber-500/15 text-amber-600"
+                  }`}
+                >
+                  {activePrompt.detail.fingerprint_changed
+                    ? "警告：服务器指纹已变更"
+                    : "首次连接指纹确认"}
+                </span>
+                <p className="text-[var(--text-secondary)]">
+                  {activePrompt.detail.host}:{activePrompt.detail.port} (
+                  {activePrompt.detail.algorithm})
+                </p>
+                <div className="nordic-subtle rounded-xl p-3 font-mono text-[11.5px] break-all select-text">
+                  {activePrompt.detail.fingerprint_sha256}
+                </div>
+              </>
+            ) : (
+              <>
+                <span className="inline-block px-2.5 py-0.5 rounded-full text-[11.5px] font-medium bg-rose-500/15 text-rose-600">
+                  L3 高危操作审批
+                </span>
+                <p className="font-semibold">
+                  {activePrompt.detail.action} → {activePrompt.detail.target}
+                </p>
+                <p className="text-[var(--text-secondary)]">{activePrompt.detail.summary}</p>
+              </>
+            )}
+            <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
+              <button
+                onClick={() =>
+                  callAction({
+                    type: "resolve_prompt",
+                    prompt_id: activePrompt.id,
+                    approved: false,
+                  })
+                }
+                className="px-3.5 py-1.5 rounded-lg nordic-subtle cursor-pointer"
+              >
+                拒绝
+              </button>
+              <button
+                onClick={() =>
+                  callAction({
+                    type: "resolve_prompt",
+                    prompt_id: activePrompt.id,
+                    approved: true,
+                  })
+                }
+                className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
+              >
+                信任并继续
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Preflight Doctor Modal */}
+      <Modal
+        open={!!preflightModal}
+        onClose={() => setPreflightModal(null)}
+        title="开发环境一键自检"
+        widthClass="max-w-[520px]"
+      >
+        <div className="space-y-2.5">
+          {preflightModal?.items.map((item, idx) => (
+            <div key={idx} className="nordic-subtle rounded-xl p-3 space-y-1">
+              <div className="flex items-center gap-2">
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold ${
+                    item.ok
+                      ? "bg-emerald-500/15 text-emerald-600"
+                      : "bg-rose-500/15 text-rose-600"
+                  }`}
+                >
+                  {item.ok ? "PASS" : "FAIL"}
+                </span>
+                <span className="text-[13px] font-semibold">{item.step}</span>
+              </div>
+              <p className="text-[12px] text-[var(--text-secondary)]">{item.detail}</p>
+              {item.fix_hint && (
+                <p className="text-[11.5px] text-amber-600">建议：{item.fix_hint}</p>
+              )}
+            </div>
+          ))}
+        </div>
+      </Modal>
+
+      {/* Container Logs Modal */}
+      <Modal
+        open={!!logsModal}
+        onClose={() => setLogsModal(null)}
+        title={`容器日志 · ${logsModal?.name ?? ""}`}
+        widthClass="max-w-[740px]"
+      >
+        <pre className="nordic-subtle rounded-xl p-3.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)] max-h-[420px] overflow-auto whitespace-pre-wrap select-text">
+          {logsModal?.logs || "（暂无日志输出）"}
+        </pre>
+      </Modal>
+
+      {/* Add Server Profile Modal */}
+      <Modal
+        open={profileModalOpen}
+        onClose={() => setProfileModalOpen(false)}
+        title="新增服务器 Profile"
+        subtitle="支持私钥与系统 ssh-agent，凭据零明文落盘"
+      >
+        <div className="space-y-3 text-[12.5px]">
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">显示名称</label>
+            <input
+              value={srvName}
+              onChange={(e) => setSrvName(e.target.value)}
+              placeholder="例如：腾讯云开发底座"
+              className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none"
+            />
+          </div>
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-[var(--text-secondary)] mb-1">主机 IP / 域名</label>
+              <input
+                value={srvHost}
+                onChange={(e) => setSrvHost(e.target.value)}
+                placeholder="203.0.113.10"
+                className="w-full px-2.5 py-2 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[var(--text-secondary)] mb-1">用户名</label>
+              <input
+                value={srvUser}
+                onChange={(e) => setSrvUser(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[var(--text-secondary)] mb-1">SSH 端口</label>
+              <input
+                value={srvPort}
+                onChange={(e) => setSrvPort(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">
+              私钥路径（留空则使用系统 ssh-agent）
+            </label>
+            <input
+              value={srvKey}
+              onChange={(e) => setSrvKey(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg nordic-subtle font-mono outline-none"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
+            <button
+              onClick={() => setProfileModalOpen(false)}
+              className="px-3.5 py-1.5 rounded-lg nordic-subtle cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              onClick={async () => {
+                if (!srvHost.trim()) return;
+                const id = `srv-${Date.now()}`;
+                const profile: ServerProfile = {
+                  id,
+                  name: srvName.trim() || srvHost.trim(),
+                  host: srvHost.trim(),
+                  ssh_port: parseInt(srvPort, 10) || 22,
+                  username: srvUser.trim() || "ubuntu",
+                  auth: srvKey.trim()
+                    ? { type: "private_key", path: srvKey.trim() }
+                    : { type: "ssh_agent" },
+                  tunnels: [],
+                  env_cloud_overrides: {},
+                  env_local_overrides: {},
+                  db: {
+                    pg_user: "postgres",
+                    pg_database: "postgres",
+                    pg_local_port: 5432,
+                    redis_local_port: 6379,
+                    redis_db: 0,
+                    neo4j_http_local_port: 7474,
+                    neo4j_user: "neo4j",
+                    neo4j_database: "neo4j",
+                  },
+                  sync: {
+                    local_pg_container: "local-postgres",
+                    remote_pg_container: "postgres",
+                    local_neo4j_container: "local-neo4j",
+                    remote_neo4j_container: "neo4j",
+                    daily_readonly_backup: false,
+                  },
+                };
+                await callAction({ type: "upsert_profile", profile }, "已保存服务器配置");
+                setSelectedProfileId(id);
+                setProfileModalOpen(false);
+                fetchSnapshot();
+              }}
+              className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
+            >
+              保存服务器
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Spotlight Ctrl+K Quick Command Palette */}
+      <Modal open={cmdOpen} onClose={() => setCmdOpen(false)} widthClass="max-w-[540px]">
+        <div className="space-y-3">
+          <div className="flex items-center gap-2.5 pb-2 border-b border-[var(--border)]">
+            <Sparkles className="w-4 h-4 text-[var(--accent)] shrink-0" />
+            <input
+              autoFocus
+              value={cmdQuery}
+              onChange={(e) => setCmdQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && cmdQuery.trim()) {
+                  callAction({
+                    type: "agent_send_message",
+                    profile_id: activeProfile?.id ?? null,
+                    message: cmdQuery.trim(),
+                  });
+                  setActiveTab("agent");
+                  setCmdOpen(false);
+                }
+              }}
+              placeholder="输入运维问题直达 Agent，或点选下方快捷操作（ESC 关闭）"
+              className="flex-1 bg-transparent text-[13.5px] outline-none"
+            />
+            <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
+              ESC
+            </span>
+          </div>
+          <div className="flex flex-wrap gap-2 text-[12px]">
+            {activeProfile && (
+              <>
+                <button
+                  onClick={async () => {
+                    setCmdOpen(false);
+                    const r = await callAction({
+                      type: "run_preflight",
+                      profile_id: activeProfile.id,
+                    });
+                    if (r?.type === "preflight") setPreflightModal(r);
+                  }}
+                  className="nordic-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-[var(--hover)] cursor-pointer"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  一键自检
+                </button>
+                <button
+                  onClick={() => {
+                    callAction({
+                      type: "open_system_terminal",
+                      profile_id: activeProfile.id,
+                    });
+                    setCmdOpen(false);
+                  }}
+                  className="nordic-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-[var(--hover)] cursor-pointer"
+                >
+                  <Terminal className="w-3.5 h-3.5" />
+                  打开终端 SSH
+                </button>
+              </>
+            )}
+            <button
+              onClick={() => {
+                setActiveTab("data");
+                setCmdOpen(false);
+              }}
+              className="nordic-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-[var(--hover)] cursor-pointer"
+            >
+              <Database className="w-3.5 h-3.5" />
+              轻量查库
+            </button>
+            <button
+              onClick={() => {
+                setActiveTab("sync");
+                setCmdOpen(false);
+              }}
+              className="nordic-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-[var(--hover)] cursor-pointer"
+            >
+              <GitCompare className="w-3.5 h-3.5" />
+              数据同步
+            </button>
+            <button
+              onClick={() => {
+                callAction({ type: "stop_all_tunnels" }, "已断开全部隧道");
+                setCmdOpen(false);
+              }}
+              className="nordic-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-rose-600 hover:bg-rose-500/10 cursor-pointer"
+            >
+              <Power className="w-3.5 h-3.5" />
+              断开全部隧道
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Floating Bottom-Right Auto-Dismiss Toast */}
+      {toast && (
+        <div className="fixed bottom-4 right-4 z-[60] nordic-card rounded-xl px-3.5 py-2.5 flex items-center gap-2 text-[12.5px] shadow-xl max-w-[460px]">
+          {toast.isError ? (
+            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          )}
+          <span className="truncate">{toast.msg}</span>
+          <button
+            onClick={() => setToast(null)}
+            className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};

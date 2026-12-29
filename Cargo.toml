@@ -4,9 +4,9 @@ members = [
     "crates/common",
     "crates/core",
     "crates/daemon",
-    "crates/gui",
     "crates/cli",
 ]
+exclude = ["apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.0"
@@ -51,12 +51,6 @@ russh = "0.50"
 tokio-postgres = "0.7"
 redis = { version = "0.27", default-features = false, features = ["tokio-comp"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-
-# GUI (glow renderer only; wgpu is intentionally disabled to minimize memory footprint)
-eframe = { version = "0.31", default-features = false, features = ["glow", "accesskit", "x11", "wayland"] }
-egui = "0.31"
-egui_extras = "0.31"
-egui-phosphor = "0.9"
 
 # Internal crates
 dtm-common = { path = "crates/common" }

@@ -1,0 +1,473 @@
+import React, { useState } from "react";
+import {
+  ShieldCheck,
+  Zap,
+  Terminal,
+  Power,
+  Plus,
+  Download,
+  Trash2,
+  Plug,
+} from "lucide-react";
+import type {
+  ForwardMode,
+  ServerMetrics,
+  ServerProfile,
+  ServiceKind,
+  TunnelRule,
+  TunnelRuntimeStatus,
+} from "../types";
+import { Sparkline } from "../components/Sparkline";
+import { Modal } from "../components/Modal";
+import { formatRate, formatUptime } from "../lib/format";
+
+interface OverviewViewProps {
+  profile?: ServerProfile;
+  metrics?: ServerMetrics;
+  tunnels: TunnelRuntimeStatus[];
+  onStartTunnel: (profileId: string, tunnelId: string) => void;
+  onStopTunnel: (profileId: string, tunnelId: string) => void;
+  onStopAll: () => void;
+  onPreflight: (profileId: string) => void;
+  onTestConn: (profileId: string) => void;
+  onOpenTerminal: (profileId: string) => void;
+  onImportSsh: () => void;
+  onUpsertTunnel: (profileId: string, rule: TunnelRule) => void;
+  onDeleteTunnel: (profileId: string, tunnelId: string) => void;
+}
+
+function serviceBadgeMeta(svc: ServiceKind): { label: string; bg: string } {
+  switch (svc) {
+    case "postgres":
+      return { label: "PG", bg: "bg-blue-600" };
+    case "redis":
+      return { label: "RD", bg: "bg-rose-600" };
+    case "neo4j_bolt":
+      return { label: "N4", bg: "bg-emerald-600" };
+    case "neo4j_http":
+      return { label: "UI", bg: "bg-indigo-600" };
+    default:
+      return { label: "FW", bg: "bg-zinc-600" };
+  }
+}
+
+export const OverviewView: React.FC<OverviewViewProps> = ({
+  profile,
+  metrics,
+  tunnels,
+  onStartTunnel,
+  onStopTunnel,
+  onStopAll,
+  onPreflight,
+  onTestConn,
+  onOpenTerminal,
+  onImportSsh,
+  onUpsertTunnel,
+  onDeleteTunnel,
+}) => {
+  const [ruleModalOpen, setRuleModalOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [service, setService] = useState<ServiceKind>("postgres");
+  const [mode, setMode] = useState<ForwardMode>("local");
+  const [localPort, setLocalPort] = useState("5432");
+  const [remotePort, setRemotePort] = useState("5432");
+  const [linkedContainer, setLinkedContainer] = useState("");
+  const [autoWake, setAutoWake] = useState(true);
+
+  const cpu = metrics?.cpu_percent ?? 0;
+  const cpuPts = metrics?.trend.map((t) => t.cpu_percent) ?? [];
+  const memPct =
+    metrics && metrics.mem_total_mb > 0
+      ? (metrics.mem_used_mb / metrics.mem_total_mb) * 100
+      : 0;
+  const memPts = metrics?.trend.map((t) => t.mem_percent) ?? [];
+  const memColor =
+    memPct >= 85 ? "#e11d48" : memPct >= 70 ? "#d97706" : "#10b981";
+  const diskPct =
+    metrics && metrics.disk_total_gb > 0
+      ? (metrics.disk_used_gb / metrics.disk_total_gb) * 100
+      : 0;
+
+  const submitRule = () => {
+    if (!profile) return;
+    const lp = parseInt(localPort, 10) || 5432;
+    const rp = parseInt(remotePort, 10) || lp;
+    const rule: TunnelRule = {
+      id: `rule-${Date.now()}`,
+      name: name.trim() || `${service.toUpperCase()} :${lp}`,
+      mode,
+      service,
+      local_host: "127.0.0.1",
+      local_port: lp,
+      remote_host: "127.0.0.1",
+      remote_port: rp,
+      auto_start: false,
+      linked_container: linkedContainer.trim() || null,
+      auto_wake_container: autoWake,
+    };
+    onUpsertTunnel(profile.id, rule);
+    setRuleModalOpen(false);
+    setName("");
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Page Header */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-[19px] font-semibold tracking-tight">总览与 SSH 隧道</h1>
+          <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
+            主会话复用中 · 断网与休眠秒级自动重连已就绪
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          {profile && (
+            <>
+              <button
+                onClick={() => onPreflight(profile.id)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                一键自检
+              </button>
+              <button
+                onClick={() => onTestConn(profile.id)}
+                className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
+              >
+                <Zap className="w-3.5 h-3.5 text-amber-500" />
+                测速
+              </button>
+              <button
+                onClick={() => onOpenTerminal(profile.id)}
+                className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
+              >
+                <Terminal className="w-3.5 h-3.5" />
+                终端 SSH
+              </button>
+            </>
+          )}
+          <button
+            onClick={onStopAll}
+            className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
+          >
+            <Power className="w-3.5 h-3.5" />
+            断开全部
+          </button>
+        </div>
+      </div>
+
+      {/* Top 3 Bento Telemetry Cards */}
+      <div className="grid grid-cols-3 gap-3.5">
+        <div className="nordic-card rounded-2xl p-4">
+          <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
+            <span>CPU 负载</span>
+            <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
+              实时
+            </span>
+          </div>
+          <div className="text-[26px] font-semibold tracking-tight mt-1 tabular-nums">
+            {cpu.toFixed(1)}%
+          </div>
+          <div className="mt-2">
+            <Sparkline points={cpuPts} color="#4f6cf5" height={36} />
+          </div>
+        </div>
+
+        <div className="nordic-card rounded-2xl p-4">
+          <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
+            <span>内存水位</span>
+            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+              {metrics ? `${metrics.mem_used_mb} / ${metrics.mem_total_mb} MB` : "--"}
+            </span>
+          </div>
+          <div
+            className="text-[26px] font-semibold tracking-tight mt-1 tabular-nums"
+            style={{ color: memColor }}
+          >
+            {memPct.toFixed(1)}%
+          </div>
+          <div className="mt-2">
+            <Sparkline points={memPts} color={memColor} height={36} />
+          </div>
+        </div>
+
+        <div className="nordic-card rounded-2xl p-4 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
+              <span>系统盘 & Swap</span>
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                {metrics
+                  ? `${metrics.disk_used_gb.toFixed(1)} / ${metrics.disk_total_gb.toFixed(1)} GB`
+                  : "--"}
+              </span>
+            </div>
+            <div className="text-[26px] font-semibold tracking-tight mt-1 tabular-nums">
+              {diskPct.toFixed(1)}%
+            </div>
+          </div>
+          <div className="space-y-2 mt-2">
+            <div className="h-1.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden">
+              <div
+                className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
+                style={{ width: `${Math.min(100, diskPct)}%` }}
+              />
+            </div>
+            <div className="font-mono text-[11px] text-[var(--text-muted)]">
+              Swap {metrics ? `${metrics.swap_used_mb} / ${metrics.swap_total_mb} MB` : "--"}
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Port Forwarding Section */}
+      {!profile ? (
+        <div className="nordic-card rounded-2xl p-10 text-center space-y-3">
+          <Plug className="w-8 h-8 mx-auto text-[var(--text-muted)]" />
+          <p className="text-[14px] font-medium">尚未配置服务器 Profile</p>
+          <button
+            onClick={onImportSsh}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            导入 ~/.ssh/config
+          </button>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <h2 className="text-[14px] font-semibold">端口转发服务</h2>
+              <span className="text-[12px] text-[var(--text-muted)]">
+                · {profile.tunnels.length} 条规则
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={onImportSsh}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--hover)] transition cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                导入 ~/.ssh/config
+              </button>
+              <button
+                onClick={() => setRuleModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                新增转发
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3.5">
+            {profile.tunnels.map((rule) => {
+              const rt = tunnels.find(
+                (t) => t.profile_id === profile.id && t.tunnel_id === rule.id
+              );
+              const badge = serviceBadgeMeta(rule.service);
+              const modeTag =
+                rule.mode === "local" ? "-L" : rule.mode === "remote" ? "-R" : "-D";
+              const st = rt?.state.status ?? "stopped";
+              const isOn =
+                st === "connected" || st === "connecting" || st === "reconnecting";
+
+              let footerText = rule.auto_wake_container
+                ? "空闲 · 自动唤醒容器已开启"
+                : "空闲 · 点击右侧开关启动";
+              let footerColor = "text-[var(--text-muted)]";
+
+              if (st === "connected" && rt) {
+                const health =
+                  rt.service_healthy === true
+                    ? " · 服务活"
+                    : rt.service_healthy === false
+                      ? " · 服务未就绪"
+                      : "";
+                footerText = `● ↑ ${formatRate(rt.tx_rate_bps)} · ↓ ${formatRate(
+                  rt.rx_rate_bps
+                )}${health}`;
+                footerColor =
+                  rt.service_healthy === false ? "text-amber-600" : "text-emerald-600";
+              } else if (st === "connecting") {
+                footerText = "● 正在建立 SSH 通道...";
+                footerColor = "text-amber-600";
+              } else if (st === "reconnecting" && rt?.state.status === "reconnecting") {
+                footerText = `● 自动重连中 (#${rt.state.attempt})`;
+                footerColor = "text-amber-600";
+              } else if (st === "error" && rt?.state.status === "error") {
+                footerText = `● ${rt.state.message}`;
+                footerColor = "text-rose-600";
+              }
+
+              return (
+                <div
+                  key={rule.id}
+                  className="nordic-card rounded-2xl p-4 flex flex-col justify-between gap-3 group hover:border-[var(--border-strong)] transition"
+                >
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div
+                        className={`${badge.bg} w-10 h-10 rounded-xl text-white font-semibold text-[13px] flex items-center justify-center shrink-0 shadow-xs`}
+                      >
+                        {badge.label}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-[14px] font-semibold truncate">
+                            {rule.name}
+                          </span>
+                          <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
+                            {modeTag}
+                          </span>
+                        </div>
+                        <div className="font-mono text-[11.5px] text-[var(--text-secondary)] truncate mt-0.5">
+                          {rule.mode === "dynamic_socks5"
+                            ? `SOCKS5 ${rule.local_host}:${rule.local_port}`
+                            : `${rule.local_host}:${rule.local_port} → ${rule.remote_port}`}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Apple-style animated toggle switch */}
+                    <button
+                      onClick={() =>
+                        isOn
+                          ? onStopTunnel(profile.id, rule.id)
+                          : onStartTunnel(profile.id, rule.id)
+                      }
+                      className={`relative w-11 h-6 rounded-full transition-colors duration-200 shrink-0 cursor-pointer ${
+                        isOn ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
+                          isOn ? "translate-x-5" : "translate-x-0"
+                        }`}
+                      />
+                    </button>
+                  </div>
+
+                  <div className="pt-2.5 border-t border-[var(--border)] flex items-center justify-between text-[11.5px]">
+                    <span className={`${footerColor} truncate`}>{footerText}</span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                        {st === "connected" ? formatUptime(rt?.connected_since) : "已停止"}
+                      </span>
+                      <button
+                        onClick={() => onDeleteTunnel(profile.id, rule.id)}
+                        title="删除规则"
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded text-[var(--text-muted)] hover:text-rose-600 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Add Tunnel Rule Modal */}
+      <Modal
+        open={ruleModalOpen}
+        onClose={() => setRuleModalOpen(false)}
+        title="新增端口转发规则"
+        subtitle="支持本地转发 (-L)、反向转发 (-R) 与 SOCKS5 动态代理 (-D)"
+      >
+        <div className="space-y-3.5 text-[12.5px]">
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">规则名称</label>
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="例如：PostgreSQL 主库"
+              className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[var(--text-secondary)] mb-1">服务类型</label>
+              <select
+                value={service}
+                onChange={(e) => setService(e.target.value as ServiceKind)}
+                className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none"
+              >
+                <option value="postgres">PostgreSQL</option>
+                <option value="redis">Redis</option>
+                <option value="neo4j_bolt">Neo4j Bolt</option>
+                <option value="neo4j_http">Neo4j Browser</option>
+                <option value="custom">自定义服务</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-[var(--text-secondary)] mb-1">转发模式</label>
+              <select
+                value={mode}
+                onChange={(e) => setMode(e.target.value as ForwardMode)}
+                className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none"
+              >
+                <option value="local">-L 本地转发</option>
+                <option value="remote">-R 远程转发</option>
+                <option value="dynamic_socks5">-D SOCKS5</option>
+              </select>
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[var(--text-secondary)] mb-1">本地端口</label>
+              <input
+                value={localPort}
+                onChange={(e) => setLocalPort(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[var(--text-secondary)] mb-1">远端端口</label>
+              <input
+                value={remotePort}
+                onChange={(e) => setRemotePort(e.target.value)}
+                className="w-full px-3 py-2 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">
+              关联远端容器名（可选，用于按需自动唤醒）
+            </label>
+            <input
+              value={linkedContainer}
+              onChange={(e) => setLinkedContainer(e.target.value)}
+              placeholder="例如：comet-postgres"
+              className="w-full px-3 py-2 rounded-lg nordic-subtle font-mono outline-none"
+            />
+          </div>
+          <label className="flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoWake}
+              onChange={(e) => setAutoWake(e.target.checked)}
+              className="rounded"
+            />
+            <span>启动隧道时自动唤醒已停止的关联容器</span>
+          </label>
+          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
+            <button
+              onClick={() => setRuleModalOpen(false)}
+              className="px-3.5 py-1.5 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              onClick={submitRule}
+              className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
+            >
+              保存规则
+            </button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+};

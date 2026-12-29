@@ -1,0 +1,541 @@
+import React, { useState } from "react";
+import {
+  Lock,
+  LockOpen,
+  Play,
+  Copy,
+  ExternalLink,
+  SlidersHorizontal,
+  Download,
+  Bookmark,
+  Plus,
+  Cloud,
+  Laptop,
+  FileSearch,
+} from "lucide-react";
+import type {
+  DbKind,
+  DbQueryResult,
+  EnvInspectionReport,
+  ExternalToolsConfig,
+  QuerySnippet,
+  ServerProfile,
+} from "../types";
+import { Modal } from "../components/Modal";
+import { toCsv } from "../lib/format";
+
+interface DataQueryViewProps {
+  profile?: ServerProfile;
+  snippets: QuerySnippet[];
+  tools: ExternalToolsConfig;
+  queryResult: DbQueryResult | null;
+  envReport: EnvInspectionReport | null;
+  isLoading: boolean;
+  onRunQuery: (profileId: string, dbKind: DbKind, query: string, allowWrite: boolean) => void;
+  onLaunchClient: (profileId: string, dbKind: DbKind) => void;
+  onSaveDbSettings: (
+    profileId: string,
+    profile: ServerProfile,
+    envPath: string,
+    pgPass: string,
+    redisPass: string,
+    neo4jPass: string,
+    tools: ExternalToolsConfig
+  ) => void;
+  onImportEnv: (profileId: string, envPath: string) => void;
+  onInspectEnv: (profileId: string) => void;
+  onSwitchEnv: (profileId: string, toCloud: boolean) => void;
+  onSaveSnippet: (snippet: QuerySnippet) => void;
+  onToast: (msg: string, isError?: boolean) => void;
+}
+
+const DEFAULT_QUERIES: Record<DbKind, string> = {
+  postgres:
+    "SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY table_schema, table_name LIMIT 50;",
+  redis: "DBSIZE",
+  neo4j: "MATCH (n) RETURN labels(n) AS label, count(n) AS total ORDER BY total DESC LIMIT 25",
+};
+
+export const DataQueryView: React.FC<DataQueryViewProps> = ({
+  profile,
+  snippets,
+  tools,
+  queryResult,
+  envReport,
+  isLoading,
+  onRunQuery,
+  onLaunchClient,
+  onSaveDbSettings,
+  onImportEnv,
+  onInspectEnv,
+  onSwitchEnv,
+  onSaveSnippet,
+  onToast,
+}) => {
+  const [dbKind, setDbKind] = useState<DbKind>("postgres");
+  const [query, setQuery] = useState(DEFAULT_QUERIES.postgres);
+  const [readOnlyLock, setReadOnlyLock] = useState(true);
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [envPath, setEnvPath] = useState("");
+  const [pgUser, setPgUser] = useState("postgres");
+  const [pgDb, setPgDb] = useState("postgres");
+  const [pgPass, setPgPass] = useState("");
+  const [redisPass, setRedisPass] = useState("");
+  const [neo4jUser, setNeo4jUser] = useState("neo4j");
+  const [neo4jPass, setNeo4jPass] = useState("");
+  const [pgExe, setPgExe] = useState("");
+  const [redisExe, setRedisExe] = useState("");
+
+  const openSettings = () => {
+    if (!profile) return;
+    setEnvPath(profile.env_file_path ?? "");
+    setPgUser(profile.db.pg_user);
+    setPgDb(profile.db.pg_database);
+    setPgPass("");
+    setRedisPass("");
+    setNeo4jUser(profile.db.neo4j_user);
+    setNeo4jPass("");
+    setPgExe(tools.postgres_client_path ?? "");
+    setRedisExe(tools.redis_client_path ?? "");
+    setSettingsOpen(true);
+  };
+
+  const switchKind = (next: DbKind) => {
+    setDbKind(next);
+    setQuery(DEFAULT_QUERIES[next]);
+  };
+
+  const copyConnUrl = () => {
+    if (!profile) return;
+    const url =
+      dbKind === "postgres"
+        ? `postgresql://${profile.db.pg_user}:***@127.0.0.1:${profile.db.pg_local_port}/${profile.db.pg_database}`
+        : dbKind === "redis"
+          ? `redis://127.0.0.1:${profile.db.redis_local_port}/${profile.db.redis_db}`
+          : `http://127.0.0.1:${profile.db.neo4j_http_local_port}`;
+    navigator.clipboard.writeText(url);
+    onToast(`已复制脱敏连接串：${url}`);
+  };
+
+  const exportCsv = () => {
+    if (!queryResult) return;
+    const csv = toCsv(queryResult.columns, queryResult.rows);
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `dtm_${dbKind}_${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onToast("已导出 CSV 文件");
+  };
+
+  const filteredSnippets = snippets.filter((s) => s.db_kind === dbKind);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-[19px] font-semibold tracking-tight">轻量查库与外联联动</h1>
+          <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
+            80% 高频只读速查内置完成 · 20% 重型建模一键防呆唤起专业客户端
+          </p>
+        </div>
+
+        <button
+          onClick={() => setReadOnlyLock(!readOnlyLock)}
+          className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-[12px] font-medium border transition cursor-pointer ${
+            readOnlyLock
+              ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/30"
+              : "bg-amber-500/10 text-amber-600 border-amber-500/30"
+          }`}
+        >
+          {readOnlyLock ? <Lock className="w-3.5 h-3.5" /> : <LockOpen className="w-3.5 h-3.5" />}
+          {readOnlyLock ? "只读安全锁：开启" : "只读安全锁：已解锁"}
+        </button>
+      </div>
+
+      {/* DB Switcher & External Tools Bar */}
+      <div className="nordic-card rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5">
+          {(["postgres", "redis", "neo4j"] as DbKind[]).map((k) => (
+            <button
+              key={k}
+              onClick={() => switchKind(k)}
+              className={`px-3.5 py-1.5 rounded-xl text-[12.5px] font-medium transition cursor-pointer ${
+                dbKind === k
+                  ? "bg-[var(--primary-bg)] text-[var(--primary-fg)]"
+                  : "text-[var(--text-secondary)] hover:bg-[var(--subtle)]"
+              }`}
+            >
+              {k === "postgres" ? "PostgreSQL" : k === "redis" ? "Redis" : "Neo4j"}
+            </button>
+          ))}
+        </div>
+
+        {profile && (
+          <div className="flex items-center gap-2">
+            <button
+              onClick={copyConnUrl}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--subtle)] transition cursor-pointer"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              复制连接串
+            </button>
+            <button
+              onClick={() => onLaunchClient(profile.id, dbKind)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer"
+            >
+              <ExternalLink className="w-3.5 h-3.5" />
+              {dbKind === "neo4j"
+                ? "打开 Neo4j Browser"
+                : dbKind === "postgres"
+                  ? "唤起 PG 客户端"
+                  : "唤起 Redis 客户端"}
+            </button>
+            <button
+              onClick={openSettings}
+              className="nordic-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              连接与 .env 设置
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Snippets Bar */}
+      <div className="flex items-center gap-2 flex-wrap text-[12px]">
+        <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
+          <Bookmark className="w-3.5 h-3.5" />
+          快捷收藏：
+        </span>
+        {filteredSnippets.map((s) => (
+          <button
+            key={s.id}
+            onClick={() => setQuery(s.query)}
+            className="nordic-card px-2.5 py-1 rounded-lg text-[var(--text-primary)] hover:border-[var(--border-strong)] transition cursor-pointer"
+          >
+            {s.name}
+          </button>
+        ))}
+        <button
+          onClick={() => {
+            if (!query.trim()) return;
+            onSaveSnippet({
+              id: `snip-${Date.now()}`,
+              name: `${dbKind.toUpperCase()} 收藏 ${snippets.length + 1}`,
+              db_kind: dbKind,
+              query: query.trim(),
+            });
+            onToast("已收藏当前查询语句");
+          }}
+          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          收藏当前语句
+        </button>
+      </div>
+
+      {/* Query Editor Card */}
+      <div className="nordic-card rounded-2xl p-4 space-y-3">
+        <textarea
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && profile && !isLoading) {
+              onRunQuery(profile.id, dbKind, query, !readOnlyLock);
+            }
+          }}
+          rows={4}
+          className="w-full p-3 rounded-xl nordic-subtle font-mono text-[12.5px] leading-relaxed outline-none focus:ring-2 focus:ring-[var(--accent)]/25 resize-y select-text"
+        />
+        <div className="flex items-center justify-between">
+          <span className="text-[12px] text-[var(--text-muted)]">
+            {readOnlyLock
+              ? "只读保护生效中（Ctrl+Enter 快捷执行）"
+              : "已解锁写操作，请谨慎执行（Ctrl+Enter）"}
+          </span>
+          <button
+            disabled={!profile || isLoading}
+            onClick={() => profile && onRunQuery(profile.id, dbKind, query, !readOnlyLock)}
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5" />
+            {isLoading ? "查询中..." : "执行查询"}
+          </button>
+        </div>
+      </div>
+
+      {/* .env Cloud / Local Mode Bar */}
+      {profile?.env_file_path && (
+        <div className="nordic-card rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-semibold">.env 联动</span>
+            <span className="font-mono text-[11px] text-[var(--text-muted)] truncate max-w-[260px]">
+              {profile.env_file_path}
+            </span>
+            {envReport && (
+              <span className="px-2 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--text-secondary)]">
+                {envReport.summary}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              onClick={() => onInspectEnv(profile.id)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+            >
+              <FileSearch className="w-3.5 h-3.5" />
+              预检
+            </button>
+            <button
+              onClick={() => onSwitchEnv(profile.id, true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent)]/12 text-[var(--accent)] font-medium cursor-pointer"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              切云端底座
+            </button>
+            <button
+              onClick={() => onSwitchEnv(profile.id, false)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+            >
+              <Laptop className="w-3.5 h-3.5" />
+              切本地 Docker
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Results Table */}
+      {queryResult && (
+        <div className="nordic-card rounded-2xl p-4 space-y-3">
+          <div className="flex items-center justify-between text-[12px]">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold">查询结果</span>
+              <span className="font-mono px-2 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
+                {queryResult.rows.length} 行 · {queryResult.elapsed_ms} ms
+              </span>
+              {queryResult.truncated && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/12 text-amber-600">
+                  已截断至前 500 行
+                </span>
+              )}
+              {queryResult.notice && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-600">
+                  {queryResult.notice}
+                </span>
+              )}
+            </div>
+            {queryResult.rows.length > 0 && (
+              <button
+                onClick={exportCsv}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                导出 CSV
+              </button>
+            )}
+          </div>
+
+          {queryResult.rows.length === 0 ? (
+            <div className="py-6 text-center text-[12.5px] text-[var(--text-muted)]">
+              执行成功，无返回行。
+            </div>
+          ) : (
+            <div className="overflow-auto max-h-[280px] rounded-xl border border-[var(--border)] select-text">
+              <table className="w-full text-left border-collapse font-mono text-[12px]">
+                <thead className="sticky top-0 bg-[var(--subtle)] border-b border-[var(--border)]">
+                  <tr>
+                    {queryResult.columns.map((c, idx) => (
+                      <th key={idx} className="px-3 py-2 font-semibold text-[var(--text-primary)] whitespace-nowrap">
+                        {c}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[var(--border)]">
+                  {queryResult.rows.map((row, rIdx) => (
+                    <tr key={rIdx} className="hover:bg-[var(--hover)]/60">
+                      {row.map((cell, cIdx) => (
+                        <td
+                          key={cIdx}
+                          className={`px-3 py-1.5 whitespace-nowrap ${
+                            cell === "NULL"
+                              ? "text-[var(--text-muted)]"
+                              : "text-[var(--text-secondary)]"
+                          }`}
+                        >
+                          {cell}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* DB / .env / External Client Settings Modal */}
+      <Modal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        title="数据库连接、外联工具与 .env 配置"
+        subtitle="密码仅存于系统密钥链（Windows 凭据管理器），绝不明文写入 config.toml"
+        widthClass="max-w-[540px]"
+      >
+        <div className="space-y-3.5 text-[12.5px]">
+          <div className="nordic-subtle rounded-xl p-3 space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="font-medium">本地项目 .env 路径</span>
+              {profile && envPath.trim() && (
+                <button
+                  onClick={() => {
+                    onImportEnv(profile.id, envPath.trim());
+                    setSettingsOpen(false);
+                  }}
+                  className="text-[12px] text-[var(--accent)] hover:underline cursor-pointer"
+                >
+                  从 .env 反向导入
+                </button>
+              )}
+            </div>
+            <input
+              value={envPath}
+              onChange={(e) => setEnvPath(e.target.value)}
+              placeholder="E:/Projects/my-app/.env"
+              className="w-full px-3 py-1.5 rounded-lg bg-[var(--card)] border border-[var(--border)] font-mono outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">PG 用户名</label>
+              <input
+                value={pgUser}
+                onChange={(e) => setPgUser(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">PG 数据库名</label>
+              <input
+                value={pgDb}
+                onChange={(e) => setPgDb(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">PG 密码 (keyring)</label>
+              <input
+                type="password"
+                value={pgPass}
+                onChange={(e) => setPgPass(e.target.value)}
+                placeholder={profile?.db.pg_password_secret_ref ? "已配置，留空不变" : "请输入密码"}
+                className="w-full px-2.5 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">Redis 密码</label>
+              <input
+                type="password"
+                value={redisPass}
+                onChange={(e) => setRedisPass(e.target.value)}
+                placeholder="无密码可留空"
+                className="w-full px-2.5 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">Neo4j 用户名</label>
+              <input
+                value={neo4jUser}
+                onChange={(e) => setNeo4jUser(e.target.value)}
+                className="w-full px-2.5 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">Neo4j 密码</label>
+              <input
+                type="password"
+                value={neo4jPass}
+                onChange={(e) => setNeo4jPass(e.target.value)}
+                placeholder="留空不修改"
+                className="w-full px-2.5 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
+                本地 PG 客户端路径 (Navicat/DBeaver)
+              </label>
+              <input
+                value={pgExe}
+                onChange={(e) => setPgExe(e.target.value)}
+                placeholder="C:/Program Files/.../navicat.exe"
+                className="w-full px-2.5 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+            <div>
+              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
+                本地 Redis 客户端路径
+              </label>
+              <input
+                value={redisExe}
+                onChange={(e) => setRedisExe(e.target.value)}
+                placeholder="C:/Program Files/.../RedisInsight.exe"
+                className="w-full px-2.5 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
+            <button
+              onClick={() => setSettingsOpen(false)}
+              className="px-3.5 py-1.5 rounded-lg nordic-subtle cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              onClick={() => {
+                if (!profile) return;
+                const nextProfile: ServerProfile = {
+                  ...profile,
+                  db: {
+                    ...profile.db,
+                    pg_user: pgUser.trim() || "postgres",
+                    pg_database: pgDb.trim() || "postgres",
+                    neo4j_user: neo4jUser.trim() || "neo4j",
+                  },
+                };
+                onSaveDbSettings(
+                  profile.id,
+                  nextProfile,
+                  envPath.trim(),
+                  pgPass,
+                  redisPass,
+                  neo4jPass,
+                  {
+                    postgres_client_path: pgExe.trim() || null,
+                    redis_client_path: redisExe.trim() || null,
+                  }
+                );
+                setSettingsOpen(false);
+              }}
+              className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
+            >
+              保存设置
+            </button>
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+};

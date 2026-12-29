@@ -1,0 +1,265 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use dtm_common::codec::{read_frame, write_frame};
+use dtm_common::ipc::{ClientKind, IpcRequest, IpcResponse, WireMessage};
+use dtm_common::paths::AppPaths;
+use dtm_common::{IPC_PIPE_NAME, IPC_PROTOCOL_VERSION};
+use interprocess::local_socket::tokio::prelude::*;
+use interprocess::local_socket::{GenericNamespaced, ToNsName};
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::{mpsc, oneshot, Mutex};
+use tracing::{info, warn};
+use tracing_subscriber::EnvFilter;
+
+#[derive(Debug, Clone, Serialize)]
+struct DaemonStatusPayload {
+    connected: bool,
+    daemon_version: Option<String>,
+    error: Option<String>,
+}
+
+struct OutboundRequest {
+    id: u64,
+    payload: IpcRequest,
+    resp_tx: oneshot::Sender<Result<IpcResponse, String>>,
+}
+
+struct IpcBridge {
+    tx: mpsc::UnboundedSender<OutboundRequest>,
+    next_id: AtomicU64,
+    connected: Arc<AtomicBool>,
+    daemon_version: Arc<Mutex<Option<String>>>,
+}
+
+impl IpcBridge {
+    fn spawn(app: AppHandle) -> Self {
+        let (tx, rx) = mpsc::unbounded_channel::<OutboundRequest>();
+        let connected = Arc::new(AtomicBool::new(false));
+        let daemon_version = Arc::new(Mutex::new(None));
+
+        let c_flag = connected.clone();
+        let dv_lock = daemon_version.clone();
+
+        tauri::async_runtime::spawn(async move {
+            run_ipc_loop(app, rx, c_flag, dv_lock).await;
+        });
+
+        Self {
+            tx,
+            next_id: AtomicU64::new(10),
+            connected,
+            daemon_version,
+        }
+    }
+
+    async fn send(&self, payload: IpcRequest) -> Result<IpcResponse, String> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (resp_tx, resp_rx) = oneshot::channel();
+        self.tx
+            .send(OutboundRequest {
+                id,
+                payload,
+                resp_tx,
+            })
+            .map_err(|_| "IPC bridge channel closed".to_string())?;
+        tokio::time::timeout(Duration::from_secs(65), resp_rx)
+            .await
+            .map_err(|_| "IPC 请求超时".to_string())?
+            .map_err(|_| "守护进程连接中断".to_string())?
+    }
+}
+
+async fn run_ipc_loop(
+    app: AppHandle,
+    mut out_rx: mpsc::UnboundedReceiver<OutboundRequest>,
+    connected: Arc<AtomicBool>,
+    daemon_version: Arc<Mutex<Option<String>>>,
+) {
+    loop {
+        match connect_and_handshake().await {
+            Ok((stream, version)) => {
+                info!(daemon_version = %version, "Connected to dtm-daemon IPC");
+                connected.store(true, Ordering::SeqCst);
+                *daemon_version.lock().await = Some(version.clone());
+                let _ = app.emit(
+                    "daemon-status",
+                    DaemonStatusPayload {
+                        connected: true,
+                        daemon_version: Some(version),
+                        error: None,
+                    },
+                );
+
+                let stream = Arc::new(stream);
+                let pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<IpcResponse, String>>>>> =
+                    Arc::new(Mutex::new(HashMap::new()));
+                let (wire_tx, mut wire_rx) = mpsc::channel::<WireMessage>(128);
+
+                let writer_stream = stream.clone();
+                let writer_task = tokio::spawn(async move {
+                    let mut w = &*writer_stream;
+                    while let Some(msg) = wire_rx.recv().await {
+                        if write_frame(&mut w, &msg).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+
+                let reader_stream = stream.clone();
+                let reader_pending = pending.clone();
+                let reader_app = app.clone();
+                let mut reader_task = tokio::spawn(async move {
+                    let mut r = &*reader_stream;
+                    while let Ok(Some(msg)) = read_frame(&mut r).await {
+                        match msg {
+                            WireMessage::Response { id, payload } => {
+                                if let Some(tx) = reader_pending.lock().await.remove(&id) {
+                                    let _ = tx.send(Ok(payload));
+                                }
+                            }
+                            WireMessage::Event { payload } => {
+                                let _ = reader_app.emit("daemon-event", payload);
+                            }
+                            WireMessage::Request { .. } => {}
+                        }
+                    }
+                });
+
+                loop {
+                    tokio::select! {
+                        maybe_req = out_rx.recv() => {
+                            let Some(req) = maybe_req else { return };
+                            pending.lock().await.insert(req.id, req.resp_tx);
+                            let wire = WireMessage::Request { id: req.id, payload: req.payload };
+                            if wire_tx.send(wire).await.is_err() {
+                                if let Some(tx) = pending.lock().await.remove(&req.id) {
+                                    let _ = tx.send(Err("无法发送到守护进程".to_string()));
+                                }
+                                break;
+                            }
+                        }
+                        _ = &mut reader_task => {
+                            break;
+                        }
+                    }
+                }
+
+                writer_task.abort();
+                for (_, tx) in pending.lock().await.drain() {
+                    let _ = tx.send(Err("守护进程连接已断开".to_string()));
+                }
+                connected.store(false, Ordering::SeqCst);
+                let _ = app.emit(
+                    "daemon-status",
+                    DaemonStatusPayload {
+                        connected: false,
+                        daemon_version: None,
+                        error: Some("与 dtm-daemon 断开连接，正在自动重连...".to_string()),
+                    },
+                );
+            }
+            Err(err) => {
+                warn!(error = %err, "Failed to connect to dtm-daemon; retrying");
+                connected.store(false, Ordering::SeqCst);
+                // Fail any immediately queued requests so UI doesn't hang
+                while let Ok(req) = out_rx.try_recv() {
+                    let _ = req.resp_tx.send(Err(err.clone()));
+                }
+                let _ = app.emit(
+                    "daemon-status",
+                    DaemonStatusPayload {
+                        connected: false,
+                        daemon_version: None,
+                        error: Some(err),
+                    },
+                );
+            }
+        }
+
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+}
+
+async fn connect_and_handshake(
+) -> Result<(interprocess::local_socket::tokio::Stream, String), String> {
+    let paths = AppPaths::resolve();
+    let auth_token = std::fs::read_to_string(&paths.ipc_token_file)
+        .map_err(|_| "未检测到运行中的 dtm-daemon（请先启动后台守护进程）".to_string())?
+        .trim()
+        .to_string();
+
+    let name = IPC_PIPE_NAME
+        .to_ns_name::<GenericNamespaced>()
+        .map_err(|e| format!("无效 IPC 通道名: {e}"))?;
+
+    let mut stream = interprocess::local_socket::tokio::Stream::connect(name)
+        .await
+        .map_err(|e| format!("连接 dtm-daemon 失败: {e}"))?;
+
+    write_frame(
+        &mut stream,
+        &WireMessage::Request {
+            id: 1,
+            payload: IpcRequest::Hello {
+                protocol_version: IPC_PROTOCOL_VERSION,
+                client_kind: ClientKind::Gui,
+                auth_token,
+            },
+        },
+    )
+    .await
+    .map_err(|e| format!("发送握手请求失败: {e}"))?;
+
+    match read_frame(&mut stream)
+        .await
+        .map_err(|e| format!("读取握手响应失败: {e}"))?
+    {
+        Some(WireMessage::Response {
+            payload: IpcResponse::Welcome { daemon_version, .. },
+            ..
+        }) => Ok((stream, daemon_version)),
+        Some(WireMessage::Response {
+            payload: IpcResponse::Error { message },
+            ..
+        }) => Err(message),
+        _ => Err("守护进程握手响应异常".to_string()),
+    }
+}
+
+#[tauri::command]
+async fn ipc_request(state: State<'_, IpcBridge>, req: IpcRequest) -> Result<IpcResponse, String> {
+    state.send(req).await
+}
+
+#[tauri::command]
+async fn get_daemon_status(state: State<'_, IpcBridge>) -> Result<DaemonStatusPayload, String> {
+    Ok(DaemonStatusPayload {
+        connected: state.connected.load(Ordering::SeqCst),
+        daemon_version: state.daemon_version.lock().await.clone(),
+        error: None,
+    })
+}
+
+fn main() {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    tauri::Builder::default()
+        .setup(|app| {
+            let bridge = IpcBridge::spawn(app.handle().clone());
+            app.manage(bridge);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![ipc_request, get_daemon_status])
+        .run(tauri::generate_context!())
+        .expect("error while running DevTunnelManager desktop UI");
+}

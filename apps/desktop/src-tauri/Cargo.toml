@@ -1,0 +1,25 @@
+[workspace]
+
+[package]
+name = "dtm-gui"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[[bin]]
+name = "dtm-gui"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+dtm-common = { path = "../../../crates/common", features = ["tokio-codec"] }
+anyhow = "1.0"
+interprocess = { version = "2.2", features = ["tokio"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2.13", features = [] }
+tokio = { version = "1.43", features = ["rt-multi-thread", "macros", "sync", "time"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
