@@ -515,6 +515,7 @@ pub fn render_sync_modals(
         let is_push = state.direction == SyncDirection::Push;
 
         egui::Window::new("sync_l3_confirm_modal")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -616,6 +617,7 @@ pub fn render_sync_modals(
         let mut close = false;
         let mut confirm = false;
         egui::Window::new("sync_rollback_modal")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -685,6 +687,7 @@ pub fn render_sync_modals(
         let mut close = false;
         let mut save = false;
         egui::Window::new("sync_settings_modal")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)

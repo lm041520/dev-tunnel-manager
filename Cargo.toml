@@ -39,7 +39,7 @@ crossbeam-channel = "0.5"
 
 # System & Security
 getrandom = "0.2"
-keyring = "3.6"
+keyring = { version = "3.6", features = ["windows-native", "apple-native", "sync-secret-service"] }
 listeners = "0.6"
 single-instance = "0.3"
 notify-rust = "4.11"

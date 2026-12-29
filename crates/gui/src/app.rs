@@ -1510,11 +1510,20 @@ impl DtmGuiApp {
 
         if has_modal {
             self.render_modal_backdrop(ctx, p);
+            if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.preflight_modal = None;
+                self.container_logs_modal = None;
+                self.confirm_prune_profile = None;
+                self.profile_form = None;
+                self.tunnel_form = None;
+                self.data_view.settings_modal = None;
+            }
         }
 
         // 1. Security confirmation modal (title_bar(false) modern Nordic sheet)
         if let Some(prompt) = self.snapshot.pending_prompts.first().cloned() {
             egui::Window::new("security_prompt_modal")
+                .order(egui::Order::Foreground)
                 .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
@@ -1621,6 +1630,7 @@ impl DtmGuiApp {
         if let Some(report) = self.preflight_modal.clone() {
             let mut close_it = false;
             egui::Window::new("preflight_modal")
+                .order(egui::Order::Foreground)
                 .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
@@ -1681,6 +1691,7 @@ impl DtmGuiApp {
         if let Some((cname, logs)) = self.container_logs_modal.clone() {
             let mut close_it = false;
             egui::Window::new("container_logs_modal")
+                .order(egui::Order::Foreground)
                 .title_bar(false)
                 .resizable(true)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
@@ -1725,6 +1736,7 @@ impl DtmGuiApp {
         // 4. Safe Docker Prune confirmation modal
         if let Some(pid) = self.confirm_prune_profile.clone() {
             egui::Window::new("prune_confirm_modal")
+                .order(egui::Order::Foreground)
                 .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
@@ -1777,6 +1789,7 @@ impl DtmGuiApp {
             let mut keep_open = true;
             let mut submit = false;
             egui::Window::new("profile_form_modal")
+                .order(egui::Order::Foreground)
                 .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
@@ -1937,6 +1950,7 @@ impl DtmGuiApp {
             let mut keep_open = true;
             let mut submit = false;
             egui::Window::new("tunnel_form_modal")
+                .order(egui::Order::Foreground)
                 .title_bar(false)
                 .collapsible(false)
                 .resizable(false)

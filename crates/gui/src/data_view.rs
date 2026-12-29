@@ -622,6 +622,7 @@ pub fn render_db_settings_modal(
     let mut import_env_clicked = false;
 
     egui::Window::new("db_and_env_settings_modal")
+        .order(egui::Order::Foreground)
         .title_bar(false)
         .collapsible(false)
         .resizable(false)

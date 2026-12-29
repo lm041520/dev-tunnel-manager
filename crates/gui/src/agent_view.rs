@@ -373,6 +373,7 @@ pub fn render_agent_modals(
         let mut save = false;
 
         egui::Window::new("agent_settings_modal")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)
@@ -506,6 +507,7 @@ pub fn render_agent_modals(
     if state.cmd_palette_open {
         let mut close = false;
         egui::Window::new("ctrl_k_command_palette")
+            .order(egui::Order::Foreground)
             .title_bar(false)
             .collapsible(false)
             .resizable(false)

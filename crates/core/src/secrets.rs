@@ -48,3 +48,18 @@ pub fn redact_secrets(input: &str, known_secrets: &[&str]) -> String {
     }
     output
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn secret_store_roundtrip_persists_in_os_keyring() {
+        let store = SecretStore::new();
+        let test_ref = "dtm-unit-test-secret-roundtrip";
+        store.set(test_ref, "s3cr3t-value").unwrap();
+        let got = store.get(test_ref).unwrap();
+        assert_eq!(got, "s3cr3t-value");
+        store.delete(test_ref).unwrap();
+    }
+}
