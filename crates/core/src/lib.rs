@@ -7,6 +7,7 @@ pub mod monitor;
 pub mod secrets;
 pub mod ssh;
 pub mod sync;
+pub mod terminal;
 pub mod tunnel;
 
 pub use approval::{ApprovalDecision, ApprovalGate, ApprovalRequest};

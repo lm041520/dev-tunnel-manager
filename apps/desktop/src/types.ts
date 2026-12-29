@@ -108,11 +108,11 @@ export interface AppConfig {
 }
 
 export type TunnelState =
-  | { status: "stopped" }
-  | { status: "connecting" }
-  | { status: "connected" }
-  | { status: "reconnecting"; attempt: number }
-  | { status: "error"; message: string };
+  | { state: "stopped" }
+  | { state: "connecting" }
+  | { state: "connected" }
+  | { state: "reconnecting"; attempt: number }
+  | { state: "error"; message: string };
 
 export interface TunnelRuntimeStatus {
   profile_id: string;

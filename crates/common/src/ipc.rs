@@ -157,6 +157,24 @@ pub enum IpcRequest {
     OpenSystemTerminal {
         profile_id: String,
     },
+    /// Opens an embedded interactive SSH PTY shell channel over the multiplexed russh session.
+    OpenTerminal {
+        profile_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    TerminalInput {
+        session_id: String,
+        data_b64: String,
+    },
+    TerminalResize {
+        session_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    CloseTerminal {
+        session_id: String,
+    },
     UpdateUiConfig {
         ui: UiConfig,
     },
@@ -206,6 +224,9 @@ pub enum IpcResponse {
         container_name: String,
         logs: String,
     },
+    TerminalOpened {
+        session_id: String,
+    },
     ExportedConfig { toml_content: String },
     ImportedProfiles { count: usize },
     PortConflict(PortConflict),
@@ -236,6 +257,14 @@ pub enum IpcEvent {
     AgentMessageAdded(AgentChatMessage),
     AgentBusyChanged {
         busy: bool,
+    },
+    TerminalOutput {
+        session_id: String,
+        data_b64: String,
+    },
+    TerminalClosed {
+        session_id: String,
+        reason: String,
     },
     /// Emitted when a slow subscriber lagged behind the broadcast buffer and must resync.
     ResyncRequired,

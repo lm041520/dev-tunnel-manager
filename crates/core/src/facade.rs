@@ -25,6 +25,7 @@ use crate::ssh::{
     SshSessionPool,
 };
 use crate::sync::{SyncOptions, SyncService};
+use crate::terminal::TerminalManager;
 use crate::tunnel::TunnelManager;
 
 const MAX_DIAGNOSTIC_LOGS: usize = 200;
@@ -46,6 +47,7 @@ pub struct CoreFacade {
     db_service: DbQueryService,
     sync: Arc<SyncService>,
     agent: Arc<OpsAgentService>,
+    terminals: TerminalManager,
     secrets: Arc<SecretStore>,
     monitor_view_active: AtomicBool,
     pending_prompts: Arc<RwLock<HashMap<String, PendingPromptEntry>>>,
@@ -138,6 +140,7 @@ impl CoreFacade {
             db_service: DbQueryService::new(),
             sync,
             agent: Arc::new(OpsAgentService::new()),
+            terminals: TerminalManager::new(),
             secrets: Arc::new(SecretStore::new()),
             monitor_view_active: AtomicBool::new(false),
             pending_prompts,
@@ -1088,6 +1091,63 @@ impl CoreFacade {
                     },
                 }
             }
+            IpcRequest::OpenTerminal {
+                profile_id,
+                cols,
+                rows,
+            } => {
+                let (profile, all_profiles) = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (profile, cfg.profiles.clone())
+                };
+                match self
+                    .terminals
+                    .open_session(
+                        &profile,
+                        &all_profiles,
+                        &self.ssh_pool,
+                        &self.secrets,
+                        cols,
+                        rows,
+                        self.events_tx.clone(),
+                    )
+                    .await
+                {
+                    Ok(session_id) => IpcResponse::TerminalOpened { session_id },
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::TerminalInput {
+                session_id,
+                data_b64,
+            } => match self.terminals.send_input(&session_id, &data_b64).await {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => IpcResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
+            IpcRequest::TerminalResize {
+                session_id,
+                cols,
+                rows,
+            } => match self.terminals.resize(&session_id, cols, rows).await {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => IpcResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
+            IpcRequest::CloseTerminal { session_id } => {
+                self.terminals.close_session(&session_id).await;
+                IpcResponse::Ok
+            }
             IpcRequest::UpdateUiConfig { ui } => {
                 let auto_launch = ui.auto_launch;
                 let mut cfg = self.config.write().await;
@@ -1258,6 +1318,7 @@ impl CoreFacade {
     }
 
     pub async fn shutdown(&self) {
+        self.terminals.close_all().await;
         self.sync.cancel_active().await;
         self.tunnels.stop_all().await;
         self.ssh_pool.close_all().await;

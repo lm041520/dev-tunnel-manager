@@ -22,7 +22,6 @@ import {
   ShieldCheck,
   Terminal,
   Power,
-  Plug,
 } from "lucide-react";
 import type {
   AgentConfig,
@@ -42,6 +41,7 @@ import type {
 import { getDaemonStatus, ipcCall, onDaemonEvent, onDaemonStatus } from "./lib/ipc";
 import { Modal } from "./components/Modal";
 import { LogDrawer } from "./components/LogDrawer";
+import { TerminalDrawer } from "./components/TerminalDrawer";
 import { OverviewView } from "./views/OverviewView";
 import { DockerView } from "./views/DockerView";
 import { DiagnosticsView } from "./views/DiagnosticsView";
@@ -96,6 +96,7 @@ export const App: React.FC = () => {
     tail: number;
   } | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [terminalOpen, setTerminalOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
 
@@ -261,7 +262,7 @@ export const App: React.FC = () => {
   );
 
   const activeTunnelsCount = snapshot.tunnels.filter(
-    (t) => t.state.status === "connected"
+    (t) => t.state.state === "connected"
   ).length;
 
   const memPct =
@@ -348,9 +349,35 @@ export const App: React.FC = () => {
         className="h-12 px-4 flex items-center justify-between border-b border-[var(--border)] liquid-sidebar shrink-0"
       >
         <div className="flex items-center gap-2.5" data-tauri-drag-region>
-          <div className="w-6 h-6 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center shadow-xs">
-            <Plug className="w-3.5 h-3.5" />
-          </div>
+          <svg
+            viewBox="0 0 32 32"
+            className="w-6 h-6 shrink-0 drop-shadow-xs"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id="dtmBrandGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stopColor="#3a5cf8" />
+                <stop offset="100%" stopColor="#7c3aed" />
+              </linearGradient>
+            </defs>
+            <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="url(#dtmBrandGrad)" />
+            <path
+              d="M8 17.5 C10.5 8 21.5 8 24 17.5"
+              fill="none"
+              stroke="#ffffff"
+              strokeWidth="2.6"
+              strokeLinecap="round"
+            />
+            <path
+              d="M10.5 21.5 C14 25 18 25 21.5 21.5"
+              fill="none"
+              stroke="#67e8f9"
+              strokeWidth="1.9"
+              strokeLinecap="round"
+            />
+            <circle cx="8" cy="18" r="2.8" fill="#ffffff" />
+            <circle cx="24" cy="18" r="2.8" fill="#34d399" />
+          </svg>
           <span className="text-[13.5px] font-semibold tracking-tight">
             DevTunnelManager
           </span>
@@ -566,9 +593,7 @@ export const App: React.FC = () => {
                   showToast(`${r.profile_id} · ${r.message}`, !r.ok);
                 }
               }}
-              onOpenTerminal={(pid) =>
-                callAction({ type: "open_system_terminal", profile_id: pid })
-              }
+              onOpenTerminal={() => setTerminalOpen(true)}
               onImportSsh={async () => {
                 const r = await callAction({ type: "import_ssh_config", path: null });
                 if (r?.type === "imported_profiles") {
@@ -906,6 +931,17 @@ export const App: React.FC = () => {
         </div>
       </Modal>
 
+      {/* Built-In Interactive SSH Terminal Drawer (russh PTY + xterm.js) */}
+      <TerminalDrawer
+        open={terminalOpen}
+        profile={activeProfile}
+        onClose={() => setTerminalOpen(false)}
+        onOpenExternal={(pid) =>
+          callAction({ type: "open_system_terminal", profile_id: pid })
+        }
+        onToast={showToast}
+      />
+
       {/* Slide-over Container Log Drawer (non-blocking, with search/level filter/tail/restart) */}
       <LogDrawer
         open={!!logsDrawer}
@@ -1107,16 +1143,13 @@ export const App: React.FC = () => {
                 </button>
                 <button
                   onClick={() => {
-                    callAction({
-                      type: "open_system_terminal",
-                      profile_id: activeProfile.id,
-                    });
+                    setTerminalOpen(true);
                     setCmdOpen(false);
                   }}
                   className="nordic-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-[var(--hover)] cursor-pointer"
                 >
                   <Terminal className="w-3.5 h-3.5" />
-                  打开终端 SSH
+                  打开内置 SSH 终端
                 </button>
               </>
             )}

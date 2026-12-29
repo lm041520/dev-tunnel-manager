@@ -285,7 +285,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               const badge = serviceBadgeMeta(rule.service);
               const modeTag =
                 rule.mode === "local" ? "-L" : rule.mode === "remote" ? "-R" : "-D";
-              const st = rt?.state.status ?? "stopped";
+              const st = rt?.state.state ?? "stopped";
               const isOn =
                 st === "connected" || st === "connecting" || st === "reconnecting";
 
@@ -309,10 +309,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               } else if (st === "connecting") {
                 footerText = "● 正在建立 SSH 通道...";
                 footerColor = "text-amber-600";
-              } else if (st === "reconnecting" && rt?.state.status === "reconnecting") {
+              } else if (st === "reconnecting" && rt?.state.state === "reconnecting") {
                 footerText = `● 自动重连中 (#${rt.state.attempt})`;
                 footerColor = "text-amber-600";
-              } else if (st === "error" && rt?.state.status === "error") {
+              } else if (st === "error" && rt?.state.state === "error") {
                 footerText = `● ${rt.state.message}`;
                 footerColor = "text-rose-600";
               }
@@ -351,23 +351,27 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Spring physics Apple-style toggle switch */}
+                      {/* Spring physics Apple-style toggle switch (refined dark mode off-state) */}
                       <button
                         onClick={() =>
                           isOn
                             ? onStopTunnel(profile.id, rule.id)
                             : onStartTunnel(profile.id, rule.id)
                         }
-                        className={`relative w-11 h-6 rounded-full p-0.5 flex items-center transition-colors duration-200 shrink-0 cursor-pointer ${
+                        className={`relative w-11 h-6 rounded-full p-0.5 flex items-center transition-all duration-200 shrink-0 cursor-pointer border ${
                           isOn
-                            ? "bg-emerald-500 justify-end"
-                            : "bg-zinc-300/90 dark:bg-zinc-600 justify-start"
+                            ? "bg-emerald-500 border-emerald-400/40 shadow-[0_0_12px_rgba(16,185,129,0.35)] justify-end"
+                            : "bg-zinc-200/90 dark:bg-white/[0.07] border-black/[0.06] dark:border-white/[0.12] justify-start"
                         }`}
                       >
                         <motion.span
                           layout
                           transition={{ type: "spring", stiffness: 520, damping: 32 }}
-                          className="w-5 h-5 rounded-full bg-white shadow-sm"
+                          className={`w-[18px] h-[18px] rounded-full shadow-sm transition-colors ${
+                            isOn
+                              ? "bg-white"
+                              : "bg-white dark:bg-zinc-400"
+                          }`}
                         />
                       </button>
                     </div>
