@@ -11,6 +11,8 @@ import {
   ChevronDown,
   ChevronRight,
   FolderGit2,
+  FolderPlus,
+  Trash2,
 } from "lucide-react";
 import type { ContainerInfo, DockerDiskUsage, DockerOp } from "../types";
 import { Modal } from "../components/Modal";
@@ -19,35 +21,55 @@ import { SpotlightCard } from "../components/SpotlightCard";
 interface DockerViewProps {
   profileId?: string;
   containers: ContainerInfo[];
+  customGroups: string[];
+  groupOverrides: Record<string, string>;
   dockerDisk?: DockerDiskUsage | null;
   onQueryDisk: (profileId: string) => void;
   onPruneSafe: (profileId: string) => void;
   onDockerAction: (profileId: string, name: string, op: DockerOp) => void;
   onViewLogs: (profileId: string, name: string) => void;
+  onCreateGroup: (profileId: string, groupName: string) => void;
+  onDeleteGroup: (profileId: string, groupName: string) => void;
+  onAssignGroup: (profileId: string, containerName: string, groupName: string | null) => void;
 }
 
 export const DockerView: React.FC<DockerViewProps> = ({
   profileId,
   containers,
+  customGroups,
+  groupOverrides,
   dockerDisk,
   onQueryDisk,
   onPruneSafe,
   onDockerAction,
   onViewLogs,
+  onCreateGroup,
+  onDeleteGroup,
+  onAssignGroup,
 }) => {
   const [confirmPrune, setConfirmPrune] = useState(false);
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
+  const [newGroupName, setNewGroupName] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+
+  const customGroupSet = useMemo(() => new Set(customGroups), [customGroups]);
 
   const groups = useMemo(() => {
     const map = new Map<string, ContainerInfo[]>();
+    for (const g of customGroups) {
+      map.set(g, []);
+    }
     for (const c of containers) {
-      const key = c.project?.trim() || "独立容器";
+      const manual = groupOverrides[c.name];
+      const key = manual || c.project?.trim() || "独立容器";
       const list = map.get(key) ?? [];
       list.push(c);
       map.set(key, list);
     }
     return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [containers]);
+  }, [containers, customGroups, groupOverrides]);
+
+  const allGroupNames = useMemo(() => groups.map(([g]) => g), [groups]);
 
   const toggleGroup = (g: string) =>
     setCollapsed((prev) => ({ ...prev, [g]: !prev[g] }));
@@ -63,6 +85,16 @@ export const DockerView: React.FC<DockerViewProps> = ({
         </div>
         {profileId && (
           <div className="flex items-center gap-2">
+            <button
+              onClick={() => {
+                setNewGroupName("");
+                setNewGroupOpen(true);
+              }}
+              className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
+            >
+              <FolderPlus className="w-3.5 h-3.5 text-[var(--accent)]" />
+              新建分组
+            </button>
             <button
               onClick={() => onQueryDisk(profileId)}
               className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
@@ -174,6 +206,15 @@ export const DockerView: React.FC<DockerViewProps> = ({
                           停止整组
                         </button>
                       )}
+                      {customGroupSet.has(groupName) && (
+                        <button
+                          onClick={() => onDeleteGroup(profileId, groupName)}
+                          title="删除自定义分组（不影响容器本身）"
+                          className="p-1 rounded-lg text-[var(--text-muted)] hover:text-rose-500 hover:bg-rose-500/10 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -181,8 +222,14 @@ export const DockerView: React.FC<DockerViewProps> = ({
                 {/* Container Rows */}
                 {!isCollapsed && (
                   <div className="divide-y divide-[var(--border)]">
-                    {items.map((c) => {
+                    {items.length === 0 ? (
+                      <div className="px-4 py-4 text-[12px] text-[var(--text-muted)]">
+                        空分组 · 可在任意容器右侧下拉菜单将其移入本组
+                      </div>
+                    ) : (
+                      items.map((c) => {
                       const running = c.state === "running";
+                      const assigned = groupOverrides[c.name] ?? "";
                       return (
                         <div
                           key={c.id}
@@ -226,7 +273,28 @@ export const DockerView: React.FC<DockerViewProps> = ({
                           </div>
 
                           {profileId && (
-                            <div className="flex items-center gap-1 shrink-0">
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <select
+                                value={assigned}
+                                onChange={(e) =>
+                                  onAssignGroup(
+                                    profileId,
+                                    c.name,
+                                    e.target.value ? e.target.value : null
+                                  )
+                                }
+                                title="移动容器到指定分组"
+                                className="px-2 py-1 rounded-lg nordic-subtle text-[11px] text-[var(--text-secondary)] outline-none cursor-pointer max-w-[110px]"
+                              >
+                                <option value="">自动分组</option>
+                                {allGroupNames
+                                  .filter((g) => g !== "独立容器")
+                                  .map((g) => (
+                                    <option key={g} value={g}>
+                                      {g}
+                                    </option>
+                                  ))}
+                              </select>
                               {running ? (
                                 <>
                                   <button
@@ -264,7 +332,8 @@ export const DockerView: React.FC<DockerViewProps> = ({
                           )}
                         </div>
                       );
-                    })}
+                    })
+                    )}
                   </div>
                 )}
               </div>
@@ -272,6 +341,50 @@ export const DockerView: React.FC<DockerViewProps> = ({
           })}
         </div>
       )}
+
+      {/* Create Custom Group Modal */}
+      <Modal
+        open={newGroupOpen}
+        onClose={() => setNewGroupOpen(false)}
+        title="新建容器分组"
+        widthClass="max-w-[400px]"
+      >
+        <div className="space-y-4 text-[13px]">
+          <input
+            autoFocus
+            value={newGroupName}
+            onChange={(e) => setNewGroupName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && profileId && newGroupName.trim()) {
+                onCreateGroup(profileId, newGroupName.trim());
+                setNewGroupOpen(false);
+              }
+            }}
+            placeholder="输入项目或分组名（如：记忆熊核心 / 监控组件）"
+            className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
+          />
+          <div className="flex justify-end gap-2">
+            <button
+              onClick={() => setNewGroupOpen(false)}
+              className="px-3.5 py-1.5 rounded-lg nordic-subtle text-[12.5px] cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              disabled={!newGroupName.trim()}
+              onClick={() => {
+                if (profileId && newGroupName.trim()) {
+                  onCreateGroup(profileId, newGroupName.trim());
+                  setNewGroupOpen(false);
+                }
+              }}
+              className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] text-[12.5px] font-medium disabled:opacity-45 cursor-pointer"
+            >
+              创建分组
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       <Modal
         open={confirmPrune}

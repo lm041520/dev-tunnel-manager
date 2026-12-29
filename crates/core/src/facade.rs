@@ -378,6 +378,11 @@ impl CoreFacade {
             agent_messages: self.agent.history().await,
             agent_busy: self.agent.is_busy(),
             query_history: self.store.list_query_history(80).unwrap_or_default(),
+            custom_container_groups: self.store.list_container_groups().unwrap_or_default(),
+            container_group_overrides: self
+                .store
+                .list_container_group_overrides()
+                .unwrap_or_default(),
             daemon_started_at: Some(self.started_at),
         }
     }
@@ -1074,6 +1079,38 @@ impl CoreFacade {
                 let _ = self.store.clear_query_history();
                 IpcResponse::Ok
             }
+            IpcRequest::CreateContainerGroup {
+                profile_id,
+                group_name,
+            } => match self.store.create_container_group(&profile_id, &group_name) {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => IpcResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
+            IpcRequest::DeleteContainerGroup {
+                profile_id,
+                group_name,
+            } => match self.store.delete_container_group(&profile_id, &group_name) {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => IpcResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
+            IpcRequest::AssignContainerGroup {
+                profile_id,
+                container_name,
+                group_name,
+            } => match self.store.assign_container_group(
+                &profile_id,
+                &container_name,
+                group_name.as_deref(),
+            ) {
+                Ok(()) => IpcResponse::Ok,
+                Err(err) => IpcResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
             IpcRequest::ImportSshConfig { path } => match import_ssh_config(path.as_deref()) {
                 Ok(imported) => {
                     let mut cfg = self.config.write().await;

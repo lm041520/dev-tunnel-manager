@@ -342,6 +342,13 @@ pub struct FullSnapshot {
     pub agent_busy: bool,
     #[serde(default)]
     pub query_history: Vec<QueryHistoryEntry>,
+    /// Custom user-created container groups keyed by `profile_id`.
+    #[serde(default)]
+    pub custom_container_groups: std::collections::HashMap<String, Vec<String>>,
+    /// Manual container -> group overrides keyed by `profile_id -> (container_name -> group_name)`.
+    #[serde(default)]
+    pub container_group_overrides:
+        std::collections::HashMap<String, std::collections::HashMap<String, String>>,
     pub daemon_started_at: Option<DateTime<Utc>>,
 }
 

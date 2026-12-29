@@ -75,6 +75,8 @@ const EMPTY_SNAPSHOT: FullSnapshot = {
   agent_messages: [],
   agent_busy: false,
   query_history: [],
+  custom_container_groups: {},
+  container_group_overrides: {},
 };
 
 export const App: React.FC = () => {
@@ -626,7 +628,43 @@ export const App: React.FC = () => {
             <DockerView
               profileId={activeProfile?.id}
               containers={snapshot.containers}
+              customGroups={
+                activeProfile
+                  ? snapshot.custom_container_groups[activeProfile.id] ?? []
+                  : []
+              }
+              groupOverrides={
+                activeProfile
+                  ? snapshot.container_group_overrides[activeProfile.id] ?? {}
+                  : {}
+              }
               dockerDisk={dockerDisk}
+              onCreateGroup={async (pid, groupName) => {
+                await callAction(
+                  { type: "create_container_group", profile_id: pid, group_name: groupName },
+                  `已创建分组「${groupName}」`
+                );
+                fetchSnapshot();
+              }}
+              onDeleteGroup={async (pid, groupName) => {
+                await callAction(
+                  { type: "delete_container_group", profile_id: pid, group_name: groupName },
+                  `已删除自定义分组「${groupName}」`
+                );
+                fetchSnapshot();
+              }}
+              onAssignGroup={async (pid, containerName, groupName) => {
+                await callAction(
+                  {
+                    type: "assign_container_group",
+                    profile_id: pid,
+                    container_name: containerName,
+                    group_name: groupName,
+                  },
+                  groupName ? `已将 ${containerName} 移至「${groupName}」` : `已恢复 ${containerName} 自动分组`
+                );
+                fetchSnapshot();
+              }}
               onQueryDisk={async (pid) => {
                 const r = await callAction({ type: "query_docker_disk_usage", profile_id: pid });
                 if (r?.type === "docker_disk") setDockerDisk(r);

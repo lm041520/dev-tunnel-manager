@@ -3,6 +3,7 @@
 //! - Lightweight DB query execution history
 //! - Audit logs & UI preferences
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -79,6 +80,19 @@ impl StateStore {
                 target      TEXT NOT NULL,
                 success     INTEGER NOT NULL,
                 detail      TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS container_groups (
+                profile_id  TEXT NOT NULL,
+                group_name  TEXT NOT NULL,
+                PRIMARY KEY (profile_id, group_name)
+            );
+
+            CREATE TABLE IF NOT EXISTS container_group_assignments (
+                profile_id      TEXT NOT NULL,
+                container_name  TEXT NOT NULL,
+                group_name      TEXT NOT NULL,
+                PRIMARY KEY (profile_id, container_name)
             );
             "#,
         )?;
@@ -318,6 +332,97 @@ impl StateStore {
             ],
         )?;
         Ok(())
+    }
+
+    pub fn create_container_group(&self, profile_id: &str, group_name: &str) -> Result<()> {
+        let name = group_name.trim();
+        if name.is_empty() {
+            anyhow::bail!("分组名称不能为空");
+        }
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR IGNORE INTO container_groups (profile_id, group_name) VALUES (?1, ?2)",
+            params![profile_id, name],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_container_group(&self, profile_id: &str, group_name: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM container_group_assignments WHERE profile_id = ?1 AND group_name = ?2",
+            params![profile_id, group_name],
+        )?;
+        conn.execute(
+            "DELETE FROM container_groups WHERE profile_id = ?1 AND group_name = ?2",
+            params![profile_id, group_name],
+        )?;
+        Ok(())
+    }
+
+    pub fn assign_container_group(
+        &self,
+        profile_id: &str,
+        container_name: &str,
+        group_name: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        match group_name.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(g) => {
+                conn.execute(
+                    "INSERT OR IGNORE INTO container_groups (profile_id, group_name) VALUES (?1, ?2)",
+                    params![profile_id, g],
+                )?;
+                conn.execute(
+                    "INSERT OR REPLACE INTO container_group_assignments (profile_id, container_name, group_name)
+                     VALUES (?1, ?2, ?3)",
+                    params![profile_id, container_name, g],
+                )?;
+            }
+            None => {
+                conn.execute(
+                    "DELETE FROM container_group_assignments WHERE profile_id = ?1 AND container_name = ?2",
+                    params![profile_id, container_name],
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn list_container_groups(&self) -> Result<HashMap<String, Vec<String>>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT profile_id, group_name FROM container_groups ORDER BY group_name ASC",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        for r in rows {
+            let (pid, g) = r?;
+            map.entry(pid).or_default().push(g);
+        }
+        Ok(map)
+    }
+
+    pub fn list_container_group_overrides(
+        &self,
+    ) -> Result<HashMap<String, HashMap<String, String>>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT profile_id, container_name, group_name FROM container_group_assignments",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut map: HashMap<String, HashMap<String, String>> = HashMap::new();
+        for r in rows {
+            let (pid, cname, g) = r?;
+            map.entry(pid).or_default().insert(cname, g);
+        }
+        Ok(map)
     }
 }
 

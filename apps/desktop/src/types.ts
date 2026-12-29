@@ -303,6 +303,8 @@ export interface FullSnapshot {
   agent_messages: AgentChatMessage[];
   agent_busy: boolean;
   query_history: QueryHistoryEntry[];
+  custom_container_groups: Record<string, string[]>;
+  container_group_overrides: Record<string, Record<string, string>>;
   daemon_started_at?: string | null;
 }
 

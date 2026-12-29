@@ -160,6 +160,22 @@ pub enum IpcRequest {
     },
     /// Clears persisted lightweight DB query history.
     ClearQueryHistory,
+    /// Creates a custom container group for a server profile (persisted in SQLite).
+    CreateContainerGroup {
+        profile_id: String,
+        group_name: String,
+    },
+    /// Deletes a custom container group (containers inside revert to auto-grouping).
+    DeleteContainerGroup {
+        profile_id: String,
+        group_name: String,
+    },
+    /// Manually assigns a container to a group (`None` reverts to auto-grouping).
+    AssignContainerGroup {
+        profile_id: String,
+        container_name: String,
+        group_name: Option<String>,
+    },
     ImportSshConfig {
         /// Optional custom path; defaults to `~/.ssh/config`.
         path: Option<String>,
