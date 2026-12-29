@@ -94,6 +94,9 @@ pub struct ContainerInfo {
     pub mounts_summary: Vec<String>,
     #[serde(default)]
     pub ports_summary: Vec<String>,
+    /// Docker Compose project label (`com.docker.compose.project`) or inferred prefix group.
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 /// Output of on-demand `docker system df`.
@@ -298,6 +301,27 @@ pub struct AgentChatMessage {
     pub timestamp: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentSessionSummary {
+    pub id: String,
+    pub title: String,
+    pub profile_id: Option<String>,
+    pub updated_at: DateTime<Utc>,
+    pub message_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueryHistoryEntry {
+    pub id: i64,
+    pub profile_id: String,
+    pub db_kind: crate::config::DbKind,
+    pub query: String,
+    pub elapsed_ms: u32,
+    pub row_count: usize,
+    pub ok: bool,
+    pub created_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FullSnapshot {
     pub config: AppConfig,
@@ -309,9 +333,15 @@ pub struct FullSnapshot {
     pub pending_prompts: Vec<PendingPrompt>,
     pub recent_logs: Vec<DiagnosticLogEntry>,
     #[serde(default)]
+    pub agent_sessions: Vec<AgentSessionSummary>,
+    #[serde(default)]
+    pub active_agent_session_id: Option<String>,
+    #[serde(default)]
     pub agent_messages: Vec<AgentChatMessage>,
     #[serde(default)]
     pub agent_busy: bool,
+    #[serde(default)]
+    pub query_history: Vec<QueryHistoryEntry>,
     pub daemon_started_at: Option<DateTime<Utc>>,
 }
 

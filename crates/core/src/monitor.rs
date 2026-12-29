@@ -206,8 +206,8 @@ impl MonitorService {
         let mut containers = parse_docker_ps(&ps_out.stdout);
 
         if !containers.is_empty() {
-            // Fetch OOMKilled, restart policy, and configured memory limit in one lightweight inspect call.
-            const INSPECT_CMD: &str = "docker inspect --format '{{.Name}}\t{{.State.OOMKilled}}\t{{.HostConfig.RestartPolicy.Name}}\t{{.HostConfig.Memory}}' $(docker ps -aq) 2>/dev/null";
+            // Fetch OOMKilled, restart policy, memory limit, and Compose project label in one inspect call.
+            const INSPECT_CMD: &str = "docker inspect --format '{{.Name}}\t{{.State.OOMKilled}}\t{{.HostConfig.RestartPolicy.Name}}\t{{.HostConfig.Memory}}\t{{index .Config.Labels \"com.docker.compose.project\"}}' $(docker ps -aq) 2>/dev/null";
             if let Ok(inspect_out) = ssh_pool
                 .exec_command(profile, all_profiles, secrets, INSPECT_CMD)
                 .await
@@ -579,9 +579,24 @@ fn parse_docker_ps(stdout: &str) -> Vec<ContainerInfo> {
                 restart_policy: None,
                 mounts_summary: Vec::new(),
                 ports_summary,
+                project: infer_project_from_name(parts[1]),
             })
         })
         .collect()
+}
+
+fn infer_project_from_name(name: &str) -> Option<String> {
+    if let Some((prefix, _rest)) = name.split_once('-') {
+        if !prefix.is_empty() {
+            return Some(prefix.to_string());
+        }
+    }
+    if let Some((prefix, _rest)) = name.split_once('_') {
+        if !prefix.is_empty() {
+            return Some(prefix.to_string());
+        }
+    }
+    None
 }
 
 fn apply_docker_inspect(containers: &mut [ContainerInfo], stdout: &str) {
@@ -599,6 +614,12 @@ fn apply_docker_inspect(containers: &mut [ContainerInfo], stdout: &str) {
             if let Ok(mem_bytes) = parts[3].parse::<u64>() {
                 if mem_bytes > 0 {
                     c.mem_limit_mb = Some(mem_bytes / (1024 * 1024));
+                }
+            }
+            if let Some(label_proj) = parts.get(4) {
+                let trimmed = label_proj.trim();
+                if !trimmed.is_empty() && trimmed != "<no value>" {
+                    c.project = Some(trimmed.to_string());
                 }
             }
         }

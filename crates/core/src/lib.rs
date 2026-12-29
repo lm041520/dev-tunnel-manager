@@ -6,6 +6,7 @@ pub mod facade;
 pub mod monitor;
 pub mod secrets;
 pub mod ssh;
+pub mod storage;
 pub mod sync;
 pub mod terminal;
 pub mod tunnel;

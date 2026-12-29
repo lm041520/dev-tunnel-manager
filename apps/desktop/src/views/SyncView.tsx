@@ -85,12 +85,7 @@ export const SyncView: React.FC<SyncViewProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-[19px] font-semibold tracking-tight">Git 式手动数据同步</h1>
-          <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
-            显式方向拉取或推送，覆盖前自动生成本地可回滚快照，异常或取消自动善后清理
-          </p>
-        </div>
+        <h1 className="text-[19px] font-semibold tracking-tight">数据同步</h1>
         {profile && (
           <button
             onClick={openSettings}

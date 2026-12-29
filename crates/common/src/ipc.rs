@@ -144,8 +144,22 @@ pub enum IpcRequest {
         profile_id: Option<String>,
         message: String,
     },
-    /// Clears in-memory Ops Agent conversation history.
+    /// Clears messages in the active Ops Agent session.
     AgentClearHistory,
+    /// Creates a new Ops Agent conversation session and makes it active.
+    AgentNewSession {
+        profile_id: Option<String>,
+    },
+    /// Switches the active Ops Agent session to a persisted historical session.
+    AgentSelectSession {
+        session_id: String,
+    },
+    /// Deletes a persisted Ops Agent session and its messages.
+    AgentDeleteSession {
+        session_id: String,
+    },
+    /// Clears persisted lightweight DB query history.
+    ClearQueryHistory,
     ImportSshConfig {
         /// Optional custom path; defaults to `~/.ssh/config`.
         path: Option<String>,

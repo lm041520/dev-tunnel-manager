@@ -10,17 +10,25 @@ import {
   Wrench,
   Zap,
   Loader2,
+  Plus,
+  History,
+  MessageSquare,
 } from "lucide-react";
-import type { AgentChatMessage, AgentConfig } from "../types";
+import type { AgentChatMessage, AgentConfig, AgentSessionSummary } from "../types";
 import { Modal } from "../components/Modal";
 import { SpotlightCard } from "../components/SpotlightCard";
 
 interface AgentViewProps {
   agentConfig: AgentConfig;
+  sessions: AgentSessionSummary[];
+  activeSessionId?: string | null;
   messages: AgentChatMessage[];
   busy: boolean;
   activeProfileId?: string;
   onSend: (profileId: string | undefined, message: string) => void;
+  onNewSession: (profileId: string | undefined) => void;
+  onSelectSession: (sessionId: string) => void;
+  onDeleteSession: (sessionId: string) => void;
   onClear: () => void;
   onSaveConfig: (config: AgentConfig, apiKey?: string) => void;
   onTestConnection: (baseUrl: string, model: string, apiKeyOverride?: string) => void;
@@ -35,15 +43,21 @@ const QUICK_PROMPTS = [
 
 export const AgentView: React.FC<AgentViewProps> = ({
   agentConfig,
+  sessions,
+  activeSessionId,
   messages,
   busy,
   activeProfileId,
   onSend,
+  onNewSession,
+  onSelectSession,
+  onDeleteSession,
   onClear,
   onSaveConfig,
   onTestConnection,
 }) => {
   const [draft, setDraft] = useState("");
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [baseUrl, setBaseUrl] = useState(agentConfig.base_url);
   const [model, setModel] = useState(agentConfig.model);
@@ -79,34 +93,50 @@ export const AgentView: React.FC<AgentViewProps> = ({
 
   return (
     <div className="flex flex-col h-full gap-3.5">
-      {/* Header */}
+      {/* Minimal Header with SQLite Session Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div>
-          <div className="flex items-center gap-2">
-            <h1 className="text-[19px] font-semibold tracking-tight">轻量级内置运维 Agent</h1>
-            <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--subtle)] text-[var(--text-secondary)]">
-              {agentConfig.model}
-            </span>
-            <span
-              className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
-                isReady
-                  ? "bg-emerald-500/12 text-emerald-600"
-                  : "bg-amber-500/12 text-amber-600"
-              }`}
-            >
-              ● {isReady ? "已就绪" : "待配置 Key"}
-            </span>
-          </div>
-          <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
-            白名单结构化 Tool 诊断 · 严禁裸 Shell · L3 高危操作必须弹窗审批 · Ctrl+K 全局呼出
-          </p>
+        <div className="flex items-center gap-2">
+          <h1 className="text-[19px] font-semibold tracking-tight">运维 Agent</h1>
+          <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--subtle)] text-[var(--text-secondary)]">
+            {agentConfig.model}
+          </span>
+          <span
+            className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+              isReady
+                ? "bg-emerald-500/12 text-emerald-600"
+                : "bg-amber-500/12 text-amber-600"
+            }`}
+          >
+            ● {isReady ? "已就绪" : "待配置"}
+          </span>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 relative">
+          <button
+            onClick={() => {
+              onNewSession(activeProfileId);
+              setHistoryOpen(false);
+            }}
+            className="nordic-card inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            新对话
+          </button>
+
+          <button
+            onClick={() => setHistoryOpen(!historyOpen)}
+            className={`nordic-card inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] transition cursor-pointer ${
+              historyOpen ? "text-[var(--accent)] border-[var(--accent)]/40" : "text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+            }`}
+          >
+            <History className="w-3.5 h-3.5" />
+            历史 ({sessions.length})
+          </button>
+
           {messages.length > 0 && (
             <button
               onClick={onClear}
-              className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] text-[var(--text-secondary)] hover:bg-[var(--hover)] transition cursor-pointer"
+              className="nordic-card inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--hover)] transition cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               清空
@@ -114,11 +144,58 @@ export const AgentView: React.FC<AgentViewProps> = ({
           )}
           <button
             onClick={openSettings}
-            className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
+            className="nordic-card inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
             API 配置
           </button>
+
+          {/* Historical Sessions Popover */}
+          {historyOpen && (
+            <div className="absolute right-0 top-10 z-30 w-72 liquid-glass rounded-2xl p-2 shadow-2xl space-y-1 max-h-[320px] overflow-y-auto">
+              <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
+                本地会话历史 (SQLite)
+              </div>
+              {sessions.length === 0 ? (
+                <div className="py-5 text-center text-[12px] text-[var(--text-muted)]">
+                  暂无历史会话
+                </div>
+              ) : (
+                sessions.map((s) => {
+                  const active = s.id === activeSessionId;
+                  return (
+                    <div
+                      key={s.id}
+                      className={`group flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-[12px] transition ${
+                        active ? "bg-[var(--accent)]/12 text-[var(--accent)] font-medium" : "hover:bg-[var(--hover)]"
+                      }`}
+                    >
+                      <button
+                        onClick={() => {
+                          onSelectSession(s.id);
+                          setHistoryOpen(false);
+                        }}
+                        className="flex-1 flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                      >
+                        <MessageSquare className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                        <span className="truncate">{s.title}</span>
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onDeleteSession(s.id);
+                        }}
+                        title="删除会话"
+                        className="opacity-0 group-hover:opacity-100 p-1 rounded text-[var(--text-muted)] hover:text-rose-500 cursor-pointer"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          )}
         </div>
       </div>
 
@@ -196,9 +273,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
                   initial={{ opacity: 0, y: 8 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ type: "spring", stiffness: 420, damping: 32 }}
-                  className="flex justify-start"
+                  className="flex justify-start min-w-0"
                 >
-                  <div className="max-w-[86%] px-4 py-3 rounded-2xl rounded-bl-md liquid-glass agent-md">
+                  <div className="max-w-[86%] min-w-0 overflow-hidden px-4 py-3 rounded-2xl rounded-bl-md liquid-glass agent-md">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
                   </div>
                 </motion.div>
@@ -225,7 +302,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
               handleSend();
             }
           }}
-          placeholder="输入运维指令（Enter 发送，如：检查为什么连不上 PG / 查一下云端内存）"
+          placeholder="输入运维指令，Enter 发送..."
           className="flex-1 bg-transparent px-2.5 py-1.5 text-[13px] outline-none select-text"
         />
         <button

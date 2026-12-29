@@ -48,6 +48,7 @@ open = "5.3"
 
 # SSH & Database / HTTP Clients
 russh = "0.50"
+rusqlite = { version = "0.32", features = ["bundled"] }
 tokio-postgres = "0.7"
 redis = { version = "0.27", default-features = false, features = ["tokio-comp"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

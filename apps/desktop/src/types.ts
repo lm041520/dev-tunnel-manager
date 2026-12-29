@@ -157,6 +157,7 @@ export interface ContainerInfo {
   mem_limit_mb?: number | null;
   cpu_percent?: number | null;
   oom_killed: boolean;
+  project?: string | null;
 }
 
 export interface DockerDiskUsage {
@@ -269,6 +270,25 @@ export interface AgentChatMessage {
   timestamp: string;
 }
 
+export interface AgentSessionSummary {
+  id: string;
+  title: string;
+  profile_id?: string | null;
+  updated_at: string;
+  message_count: number;
+}
+
+export interface QueryHistoryEntry {
+  id: number;
+  profile_id: string;
+  db_kind: DbKind;
+  query: string;
+  elapsed_ms: number;
+  row_count: number;
+  ok: boolean;
+  created_at: string;
+}
+
 export interface FullSnapshot {
   config: AppConfig;
   tunnels: TunnelRuntimeStatus[];
@@ -278,8 +298,11 @@ export interface FullSnapshot {
   sync_progress?: SyncProgress | null;
   pending_prompts: PendingPrompt[];
   recent_logs: DiagnosticLogEntry[];
+  agent_sessions: AgentSessionSummary[];
+  active_agent_session_id?: string | null;
   agent_messages: AgentChatMessage[];
   agent_busy: boolean;
+  query_history: QueryHistoryEntry[];
   daemon_started_at?: string | null;
 }
 

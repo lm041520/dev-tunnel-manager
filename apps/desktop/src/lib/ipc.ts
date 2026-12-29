@@ -6,6 +6,10 @@ export async function ipcCall(req: Record<string, unknown>): Promise<any> {
   return invoke("ipc_request", { req });
 }
 
+export function terminalWriteFast(sessionId: string, dataB64: string): void {
+  invoke("terminal_write_fast", { sessionId, dataB64 }).catch(() => {});
+}
+
 export async function getDaemonStatus(): Promise<DaemonStatusPayload> {
   return invoke("get_daemon_status");
 }

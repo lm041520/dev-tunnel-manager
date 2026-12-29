@@ -24,6 +24,7 @@ use crate::ssh::{
     import_ssh_config, open_system_ssh_terminal, HostKeyConfirmFn, HostKeyPromptInfo,
     SshSessionPool,
 };
+use crate::storage::StateStore;
 use crate::sync::{SyncOptions, SyncService};
 use crate::terminal::TerminalManager;
 use crate::tunnel::TunnelManager;
@@ -48,6 +49,7 @@ pub struct CoreFacade {
     sync: Arc<SyncService>,
     agent: Arc<OpsAgentService>,
     terminals: TerminalManager,
+    store: Arc<StateStore>,
     secrets: Arc<SecretStore>,
     monitor_view_active: AtomicBool,
     pending_prompts: Arc<RwLock<HashMap<String, PendingPromptEntry>>>,
@@ -129,6 +131,8 @@ impl CoreFacade {
             confirm_host_key,
         ));
         let sync = Arc::new(SyncService::new(paths.clone()));
+        let store = Arc::new(StateStore::open(&paths.state_db_file)?);
+        let agent = Arc::new(OpsAgentService::new(store.clone()));
 
         Ok(Arc::new(Self {
             paths,
@@ -139,8 +143,9 @@ impl CoreFacade {
             monitor: MonitorService::new(),
             db_service: DbQueryService::new(),
             sync,
-            agent: Arc::new(OpsAgentService::new()),
+            agent,
             terminals: TerminalManager::new(),
+            store,
             secrets: Arc::new(SecretStore::new()),
             monitor_view_active: AtomicBool::new(false),
             pending_prompts,
@@ -368,8 +373,11 @@ impl CoreFacade {
             sync_progress: self.sync.current_progress().await,
             pending_prompts,
             recent_logs,
+            agent_sessions: self.agent.list_sessions(),
+            active_agent_session_id: self.agent.active_session_id().await,
             agent_messages: self.agent.history().await,
             agent_busy: self.agent.is_busy(),
+            query_history: self.store.list_query_history(80).unwrap_or_default(),
             daemon_started_at: Some(self.started_at),
         }
     }
@@ -799,10 +807,25 @@ impl CoreFacade {
                     .execute(&db_cfg, &self.secrets, db_kind, &query, allow_write)
                     .await
                 {
-                    Ok(res) => IpcResponse::DbQuery(res),
-                    Err(err) => IpcResponse::Error {
-                        message: format!("{err:#}"),
-                    },
+                    Ok(res) => {
+                        let _ = self.store.record_query_history(
+                            &profile_id,
+                            db_kind,
+                            &query,
+                            res.elapsed_ms,
+                            res.rows.len(),
+                            true,
+                        );
+                        IpcResponse::DbQuery(res)
+                    }
+                    Err(err) => {
+                        let _ = self
+                            .store
+                            .record_query_history(&profile_id, db_kind, &query, 0, 0, false);
+                        IpcResponse::Error {
+                            message: format!("{err:#}"),
+                        }
+                    }
                 }
             }
             IpcRequest::SaveDbConnection {
@@ -1025,6 +1048,30 @@ impl CoreFacade {
             }
             IpcRequest::AgentClearHistory => {
                 self.agent.clear_history().await;
+                IpcResponse::Ok
+            }
+            IpcRequest::AgentNewSession { profile_id } => {
+                self.agent.new_session(profile_id.as_deref()).await;
+                IpcResponse::Ok
+            }
+            IpcRequest::AgentSelectSession { session_id } => {
+                match self.agent.select_session(&session_id).await {
+                    Ok(()) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::AgentDeleteSession { session_id } => {
+                match self.agent.delete_session(&session_id).await {
+                    Ok(()) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::ClearQueryHistory => {
+                let _ = self.store.clear_query_history();
                 IpcResponse::Ok
             }
             IpcRequest::ImportSshConfig { path } => match import_ssh_config(path.as_deref()) {

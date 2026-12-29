@@ -70,8 +70,11 @@ const EMPTY_SNAPSHOT: FullSnapshot = {
   sync_progress: null,
   pending_prompts: [],
   recent_logs: [],
+  agent_sessions: [],
+  active_agent_session_id: null,
   agent_messages: [],
   agent_busy: false,
+  query_history: [],
 };
 
 export const App: React.FC = () => {
@@ -210,6 +213,7 @@ export const App: React.FC = () => {
             break;
           case "agent_busy_changed":
             setSnapshot((prev) => ({ ...prev, agent_busy: ev.busy }));
+            if (!ev.busy) fetchSnapshot();
             break;
           case "alert":
             showToast(`${ev.title} · ${ev.body}`, true);
@@ -659,6 +663,7 @@ export const App: React.FC = () => {
             <DataQueryView
               profile={activeProfile}
               snippets={snapshot.config.snippets}
+              queryHistory={snapshot.query_history}
               tools={snapshot.config.external_tools}
               queryResult={queryResult}
               envReport={envReport}
@@ -674,6 +679,11 @@ export const App: React.FC = () => {
                 });
                 setQueryLoading(false);
                 if (r?.type === "db_query") setQueryResult(r);
+                fetchSnapshot();
+              }}
+              onClearHistory={async () => {
+                await callAction({ type: "clear_query_history" }, "已清空查询历史");
+                fetchSnapshot();
               }}
               onLaunchClient={(pid, dbKind) =>
                 callAction(
@@ -782,6 +792,8 @@ export const App: React.FC = () => {
           {activeTab === "agent" && (
             <AgentView
               agentConfig={snapshot.config.agent}
+              sessions={snapshot.agent_sessions}
+              activeSessionId={snapshot.active_agent_session_id}
               messages={snapshot.agent_messages}
               busy={snapshot.agent_busy}
               activeProfileId={activeProfile?.id}
@@ -792,6 +804,18 @@ export const App: React.FC = () => {
                   message,
                 })
               }
+              onNewSession={async (pid) => {
+                await callAction({ type: "agent_new_session", profile_id: pid ?? null });
+                fetchSnapshot();
+              }}
+              onSelectSession={async (sessionId) => {
+                await callAction({ type: "agent_select_session", session_id: sessionId });
+                fetchSnapshot();
+              }}
+              onDeleteSession={async (sessionId) => {
+                await callAction({ type: "agent_delete_session", session_id: sessionId });
+                fetchSnapshot();
+              }}
               onClear={async () => {
                 await callAction({ type: "agent_clear_history" });
                 fetchSnapshot();

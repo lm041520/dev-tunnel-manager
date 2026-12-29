@@ -116,12 +116,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     <div className="space-y-5">
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-[19px] font-semibold tracking-tight">总览与 SSH 隧道</h1>
-          <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
-            主会话复用中 · 断网与休眠秒级自动重连已就绪
-          </p>
-        </div>
+        <h1 className="text-[19px] font-semibold tracking-tight">总览与 SSH 隧道</h1>
         <div className="flex items-center gap-2">
           {profile && (
             <>

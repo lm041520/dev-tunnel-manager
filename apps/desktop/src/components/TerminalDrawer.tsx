@@ -13,7 +13,7 @@ import {
   ExternalLink,
 } from "lucide-react";
 import type { ServerProfile } from "../types";
-import { ipcCall, onDaemonEvent } from "../lib/ipc";
+import { ipcCall, onDaemonEvent, terminalWriteFast } from "../lib/ipc";
 
 interface TerminalDrawerProps {
   open: boolean;
@@ -110,7 +110,7 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
       const sid = sessionIdRef.current;
       if (!sid) return;
       const b64 = bytesToBase64(encoder.encode(data));
-      ipcCall({ type: "terminal_input", session_id: sid, data_b64: b64 }).catch(() => {});
+      terminalWriteFast(sid, b64);
     });
 
     const resizeObserver = new ResizeObserver(() => {

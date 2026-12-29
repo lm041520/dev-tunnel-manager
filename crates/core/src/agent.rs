@@ -10,15 +10,17 @@ use chrono::Utc;
 use dtm_common::config::DbKind;
 use dtm_common::ipc::{DockerOp, IpcEvent, IpcRequest, IpcResponse};
 use dtm_common::models::{
-    AgentChatMessage, AgentRole, AuditEntry, ConnectionTestResult, PromptKind,
+    AgentChatMessage, AgentRole, AgentSessionSummary, AuditEntry, ConnectionTestResult, PromptKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
+use tracing::warn;
 
 use crate::env::redact_url_password;
 use crate::facade::CoreFacade;
 use crate::secrets::redact_secrets;
+use crate::storage::StateStore;
 use crate::sync::append_audit_log;
 
 const MAX_TOOL_OUTPUT_BYTES: usize = 4096;
@@ -255,6 +257,8 @@ pub fn sanitize_tool_output(raw: &str, known_secrets: &[&str]) -> String {
 }
 
 pub struct OpsAgentService {
+    store: Arc<StateStore>,
+    active_session_id: RwLock<Option<String>>,
     messages: RwLock<Vec<AgentChatMessage>>,
     busy: AtomicBool,
     msg_counter: AtomicU64,
@@ -262,13 +266,26 @@ pub struct OpsAgentService {
 }
 
 impl OpsAgentService {
-    pub fn new() -> Self {
+    pub fn new(store: Arc<StateStore>) -> Self {
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(60))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+
+        // Restore the most recent persisted session on daemon startup.
+        let (initial_sid, initial_msgs) = match store.list_agent_sessions() {
+            Ok(list) if !list.is_empty() => {
+                let sid = list[0].id.clone();
+                let msgs = store.load_agent_messages(&sid).unwrap_or_default();
+                (Some(sid), msgs)
+            }
+            _ => (None, Vec::new()),
+        };
+
         Self {
-            messages: RwLock::new(Vec::new()),
+            store,
+            active_session_id: RwLock::new(initial_sid),
+            messages: RwLock::new(initial_msgs),
             busy: AtomicBool::new(false),
             msg_counter: AtomicU64::new(1),
             http,
@@ -279,11 +296,54 @@ impl OpsAgentService {
         self.messages.read().await.clone()
     }
 
+    pub async fn active_session_id(&self) -> Option<String> {
+        self.active_session_id.read().await.clone()
+    }
+
+    pub fn list_sessions(&self) -> Vec<AgentSessionSummary> {
+        self.store.list_agent_sessions().unwrap_or_default()
+    }
+
+    pub async fn new_session(&self, profile_id: Option<&str>) -> String {
+        let sid = format!("sess-{}", Utc::now().timestamp_millis());
+        let _ = self.store.create_agent_session(&sid, "新对话", profile_id);
+        *self.active_session_id.write().await = Some(sid.clone());
+        self.messages.write().await.clear();
+        sid
+    }
+
+    pub async fn select_session(&self, session_id: &str) -> Result<()> {
+        let msgs = self.store.load_agent_messages(session_id)?;
+        *self.active_session_id.write().await = Some(session_id.to_string());
+        *self.messages.write().await = msgs;
+        Ok(())
+    }
+
+    pub async fn delete_session(&self, session_id: &str) -> Result<()> {
+        self.store.delete_agent_session(session_id)?;
+        let current = self.active_session_id.read().await.clone();
+        if current.as_deref() == Some(session_id) {
+            let next_list = self.list_sessions();
+            if let Some(first) = next_list.first() {
+                let msgs = self.store.load_agent_messages(&first.id).unwrap_or_default();
+                *self.active_session_id.write().await = Some(first.id.clone());
+                *self.messages.write().await = msgs;
+            } else {
+                *self.active_session_id.write().await = None;
+                self.messages.write().await.clear();
+            }
+        }
+        Ok(())
+    }
+
     pub fn is_busy(&self) -> bool {
         self.busy.load(Ordering::Relaxed)
     }
 
     pub async fn clear_history(&self) {
+        if let Some(sid) = self.active_session_id.read().await.clone() {
+            let _ = self.store.clear_agent_session_messages(&sid);
+        }
         self.messages.write().await.clear();
     }
 
@@ -372,7 +432,8 @@ impl OpsAgentService {
 
     fn next_id(&self, prefix: &str) -> String {
         format!(
-            "{prefix}-{}",
+            "{prefix}-{}-{}",
+            Utc::now().timestamp_millis(),
             self.msg_counter.fetch_add(1, Ordering::Relaxed)
         )
     }
@@ -384,19 +445,31 @@ impl OpsAgentService {
         content: impl Into<String>,
         tool_name: Option<String>,
     ) {
+        let content_str = content.into();
         let msg = AgentChatMessage {
             id: self.next_id("msg"),
             role,
-            content: content.into(),
+            content: content_str,
             tool_name,
             timestamp: Utc::now(),
         };
+        let mut is_first_user = false;
         {
             let mut list = self.messages.write().await;
+            if role == AgentRole::User && !list.iter().any(|m| m.role == AgentRole::User) {
+                is_first_user = true;
+            }
             if list.len() >= MAX_CHAT_HISTORY {
                 list.remove(0);
             }
             list.push(msg.clone());
+        }
+        if let Some(sid) = self.active_session_id.read().await.clone() {
+            let _ = self.store.append_agent_message(&sid, &msg);
+            if is_first_user {
+                let title: String = msg.content.chars().take(18).collect();
+                let _ = self.store.update_agent_session_title(&sid, &title);
+            }
         }
         facade.emit_event(IpcEvent::AgentMessageAdded(msg));
     }
@@ -417,6 +490,16 @@ impl OpsAgentService {
             .is_err()
         {
             bail!("运维 Agent 正在处理上一条指令，请稍候");
+        }
+
+        // Ensure an active persisted session exists before pushing the user message.
+        if self.active_session_id.read().await.is_none() {
+            let title: String = trimmed.chars().take(18).collect();
+            let sid = format!("sess-{}", Utc::now().timestamp_millis());
+            let _ = self
+                .store
+                .create_agent_session(&sid, &title, profile_id.as_deref());
+            *self.active_session_id.write().await = Some(sid);
         }
 
         facade.emit_event(IpcEvent::AgentBusyChanged { busy: true });
@@ -492,12 +575,11 @@ impl OpsAgentService {
 
         let system_prompt = format!(
             "You are the built-in DevTunnelManager Ops Agent. \
-            You help developers diagnose SSH tunnels, 4C4G cloud server memory/disk health, Docker containers, and read-only database queries. \
             Active server profile_id: {}. \
-            Rules: \
-            1. Always prefer calling structured tools to inspect real state instead of guessing. \
-            2. Reply concisely in the user's language (default Chinese) with actionable next steps. \
-            3. Never claim you executed a shell command; only allowlisted tools exist.",
+            Strict Rules: \
+            1. Keep answers ULTRA-CONCISE: lead with a 2-4 line executive summary (key status + 1-2 actionable next steps). Do NOT output long essays or dump raw logs unless the user explicitly asks for details. \
+            2. For casual greetings (e.g. '你好', 'hi'), reply briefly in 1-2 friendly sentences WITHOUT calling any tools. \
+            3. When diagnosing a real issue, call only the minimal necessary allowlisted tools. Never claim you ran raw shell commands.",
             default_pid.as_deref().unwrap_or("(none)")
         );
 
@@ -506,19 +588,21 @@ impl OpsAgentService {
             "content": system_prompt,
         })];
 
-        // Include recent User & Assistant turns for conversational context
+        // Include recent clean User & Assistant turns (skip failed error bubbles so they never pollute next turns)
         let history = self.messages.read().await.clone();
-        for m in history.iter().rev().take(12).collect::<Vec<_>>().into_iter().rev() {
+        for m in history.iter().rev().take(10).collect::<Vec<_>>().into_iter().rev() {
             match m.role {
                 AgentRole::User => oai_messages.push(json!({
                     "role": "user",
                     "content": m.content,
                 })),
-                AgentRole::Assistant => oai_messages.push(json!({
-                    "role": "assistant",
-                    "content": m.content,
-                })),
-                AgentRole::Tool => {}
+                AgentRole::Assistant if !m.content.starts_with("执行中断：") => {
+                    oai_messages.push(json!({
+                        "role": "assistant",
+                        "content": m.content,
+                    }));
+                }
+                _ => {}
             }
         }
 
@@ -535,21 +619,44 @@ impl OpsAgentService {
                 "temperature": 0.2,
             });
 
-            let mut req = self.http.post(&endpoint).json(&body);
-            if !api_key.is_empty() {
-                req = req.bearer_auth(&api_key);
+            // Automatic retry (up to 3 attempts) on transient network errors, HTTP 429, or HTTP 5xx.
+            let mut raw_text = String::new();
+            let mut last_err: Option<String> = None;
+            for attempt in 1..=3u8 {
+                let mut req = self.http.post(&endpoint).json(&body);
+                if !api_key.is_empty() {
+                    req = req.bearer_auth(&api_key);
+                }
+                match req.send().await {
+                    Ok(resp) => {
+                        let status = resp.status();
+                        let text = resp.text().await.unwrap_or_default();
+                        if status.is_success() {
+                            raw_text = text;
+                            last_err = None;
+                            break;
+                        }
+                        let retryable = status.is_server_error() || status.as_u16() == 429;
+                        let preview: String = text.chars().take(240).collect();
+                        last_err = Some(format!("LLM 接口返回 HTTP {status}: {preview}"));
+                        if !retryable || attempt == 3 {
+                            break;
+                        }
+                        warn!(attempt, %status, "Transient LLM HTTP error; retrying");
+                    }
+                    Err(err) => {
+                        last_err = Some(format!("请求 LLM 接口失败 ({endpoint}): {err}"));
+                        if attempt == 3 {
+                            break;
+                        }
+                        warn!(attempt, error = %err, "Transient LLM network error; retrying");
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(if attempt == 1 { 600 } else { 1500 })).await;
             }
 
-            let resp = req
-                .send()
-                .await
-                .with_context(|| format!("请求 LLM 接口失败 ({endpoint})"))?;
-
-            let status = resp.status();
-            let raw_text = resp.text().await.unwrap_or_default();
-            if !status.is_success() {
-                let preview: String = raw_text.chars().take(300).collect();
-                bail!("LLM 接口返回 HTTP {status}: {preview}");
+            if let Some(err_msg) = last_err {
+                bail!("{err_msg}");
             }
 
             let parsed: ChatCompletionResponse = serde_json::from_str(&raw_text)
@@ -943,10 +1050,8 @@ impl OpsAgentService {
     }
 }
 
-impl Default for OpsAgentService {
-    fn default() -> Self {
-        Self::new()
-    }
+impl OpsAgentService {
+    // Removed Default impl since OpsAgentService requires StateStore
 }
 
 #[derive(Debug, Deserialize)]

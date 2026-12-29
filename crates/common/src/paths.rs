@@ -13,6 +13,7 @@ pub struct AppPaths {
     pub snapshots_dir: PathBuf,
     pub logs_dir: PathBuf,
     pub audit_log_file: PathBuf,
+    pub state_db_file: PathBuf,
 }
 
 impl AppPaths {
@@ -28,6 +29,7 @@ impl AppPaths {
             known_hosts_file: data_dir.join("known_hosts"),
             snapshots_dir: data_dir.join("snapshots"),
             audit_log_file: logs_dir.join("audit.jsonl"),
+            state_db_file: data_dir.join("state.db"),
             logs_dir,
             data_dir,
         }

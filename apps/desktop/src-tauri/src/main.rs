@@ -73,6 +73,17 @@ impl IpcBridge {
             .map_err(|_| "IPC 请求超时".to_string())?
             .map_err(|_| "守护进程连接中断".to_string())?
     }
+
+    /// Fire-and-forget IPC write for interactive terminal keystrokes (eliminates roundtrip wait).
+    fn send_fire_and_forget(&self, payload: IpcRequest) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (resp_tx, _resp_rx) = oneshot::channel();
+        let _ = self.tx.send(OutboundRequest {
+            id,
+            payload,
+            resp_tx,
+        });
+    }
 }
 
 async fn run_ipc_loop(
@@ -238,6 +249,14 @@ async fn ipc_request(state: State<'_, IpcBridge>, req: IpcRequest) -> Result<Ipc
 }
 
 #[tauri::command]
+fn terminal_write_fast(state: State<'_, IpcBridge>, session_id: String, data_b64: String) {
+    state.send_fire_and_forget(IpcRequest::TerminalInput {
+        session_id,
+        data_b64,
+    });
+}
+
+#[tauri::command]
 async fn get_daemon_status(state: State<'_, IpcBridge>) -> Result<DaemonStatusPayload, String> {
     Ok(DaemonStatusPayload {
         connected: state.connected.load(Ordering::SeqCst),
@@ -259,7 +278,11 @@ fn main() {
             app.manage(bridge);
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![ipc_request, get_daemon_status])
+        .invoke_handler(tauri::generate_handler![
+            ipc_request,
+            terminal_write_fast,
+            get_daemon_status
+        ])
         .run(tauri::generate_context!())
         .expect("error while running DevTunnelManager desktop UI");
 }
