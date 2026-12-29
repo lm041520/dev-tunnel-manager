@@ -53,6 +53,7 @@ russh = "0.50"
 eframe = { version = "0.31", default-features = false, features = ["glow", "accesskit", "x11", "wayland"] }
 egui = "0.31"
 egui_extras = "0.31"
+egui-phosphor = "0.9"
 
 # Internal crates
 dtm-common = { path = "crates/common" }

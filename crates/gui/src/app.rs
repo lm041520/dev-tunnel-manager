@@ -3,20 +3,25 @@ use dtm_common::ipc::{DockerOp, IpcEvent, IpcRequest, IpcResponse};
 use dtm_common::models::{
     DiagnosticLevel, DockerDiskUsage, FullSnapshot, PreflightReport, PromptKind, TunnelState,
 };
-use egui::{CornerRadius, Frame, Margin, RichText, ScrollArea, Sense, Stroke, Ui, Vec2};
+use egui::{
+    Color32, CornerRadius, Frame, Margin, Pos2, RichText, ScrollArea, Sense, Shadow, Stroke, Ui,
+    Vec2, ViewportCommand,
+};
+use egui_phosphor::regular as icons;
 
 use crate::i18n::Text;
 use crate::ipc_client::{DaemonUpdate, IpcClientHandle};
 use crate::theme::{apply_theme, Palette};
 use crate::widgets::{
-    accent_button, card_frame, format_bytes, format_rate, format_uptime, mono_tag,
-    slim_progress_bar, sparkline, status_pill, subtle_card_frame,
+    bento_card, bold_text, format_bytes, format_rate, format_uptime, ghost_button,
+    grouped_list_frame, hairline_divider, mono_tag, primary_button, service_badge,
+    slim_progress_bar, soft_button, sparkline, status_pill, subtle_card_frame, toggle_switch,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
-    Tunnels,
-    Monitor,
+    Overview,
+    Docker,
     Diagnostics,
     DataQuery,
     Sync,
@@ -49,10 +54,10 @@ impl DtmGuiApp {
             connected: false,
             daemon_version: None,
             toast: None,
-            active_tab: ActiveTab::Tunnels,
+            active_tab: ActiveTab::Overview,
             selected_profile_id: None,
             snapshot: FullSnapshot::default(),
-            theme_mode: ThemeMode::Dark,
+            theme_mode: ThemeMode::Light,
             language: UiLanguage::ZhCn,
             theme_dirty: true,
             preflight_modal: None,
@@ -112,7 +117,7 @@ impl DtmGuiApp {
                     }
                     IpcResponse::ConnectionTest(res) => {
                         self.toast = Some((
-                            format!("[{}] {}", res.profile_id, res.message),
+                            format!("{} · {}", res.profile_id, res.message),
                             !res.ok,
                         ));
                     }
@@ -168,7 +173,7 @@ impl DtmGuiApp {
                         ..
                     } => {
                         self.toast = Some((
-                            format!("容器 {container_name} 已空闲 {idle_mins} 分钟，可按需停止释放内存"),
+                            format!("容器 {container_name} 已空闲 {idle_mins} 分钟，可停止释放内存"),
                             false,
                         ));
                     }
@@ -190,103 +195,275 @@ impl DtmGuiApp {
                         self.ipc.send(IpcRequest::GetSnapshot);
                     }
                     IpcEvent::Alert { title, body } => {
-                        self.toast = Some((format!("{title}: {body}"), true));
+                        self.toast = Some((format!("{title} · {body}"), true));
                     }
                 },
             }
         }
     }
 
-    fn render_sidebar(&mut self, ui: &mut Ui, p: &Palette, txt: &Text) {
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.add_space(4.0);
-            let (badge_rect, _) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
-            ui.painter()
-                .rect_filled(badge_rect, CornerRadius::same(7), p.accent);
-            ui.painter().text(
-                badge_rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "D",
-                egui::FontId::proportional(14.0),
-                egui::Color32::WHITE,
-            );
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(RichText::new("DevTunnel").size(14.0).strong().color(p.text_primary));
-                let sub = if self.connected {
-                    self.daemon_version
+    fn render_custom_titlebar_contents(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut Ui,
+        p: &Palette,
+        txt: &Text,
+    ) {
+        let rect = ui.max_rect();
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.left() - 16.0, rect.bottom()),
+                Pos2::new(rect.right() + 16.0, rect.bottom()),
+            ],
+            Stroke::new(1.0_f32, p.border),
+        );
+
+        ui.horizontal_centered(|ui| {
+                    // Brand emblem
+                    let (emblem_rect, _) =
+                        ui.allocate_exact_size(Vec2::splat(24.0), Sense::hover());
+                    ui.painter().rect_filled(
+                        emblem_rect,
+                        CornerRadius::same(7),
+                        Color32::from_rgb(79, 108, 245),
+                    );
+                    ui.painter().text(
+                        emblem_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        icons::PLUGS_CONNECTED,
+                        egui::FontId::proportional(13.5),
+                        Color32::WHITE,
+                    );
+
+                    ui.label(bold_text("DevTunnelManager", 13.5, p.text_primary));
+
+                    let daemon_label = if self.connected {
+                        self.daemon_version
+                            .as_deref()
+                            .map(|v| format!("daemon v{v}"))
+                            .unwrap_or_else(|| "daemon".to_string())
+                    } else {
+                        txt.t("离线", "offline").to_string()
+                    };
+                    status_pill(
+                        ui,
+                        &daemon_label,
+                        if self.connected { p.success } else { p.danger },
+                        p,
+                    );
+
+                    ui.add_space(12.0);
+
+                    // Profile selector pill embedded neatly in titlebar
+                    let active_id = self.current_profile_id();
+                    let active_label = active_id
                         .as_deref()
-                        .map(|v| format!("daemon v{v}"))
-                        .unwrap_or_else(|| "daemon online".to_string())
-                } else {
-                    txt.t("后台未连接", "daemon offline").to_string()
-                };
-                ui.label(
-                    RichText::new(sub)
-                        .size(10.5)
-                        .color(if self.connected { p.success } else { p.danger }),
-                );
-            });
-        });
+                        .and_then(|id| self.snapshot.config.profiles.iter().find(|pr| pr.id == id))
+                        .map(|pr| format!("{} · {}", pr.name, pr.host))
+                        .unwrap_or_else(|| txt.t("选择服务器", "Select Server").to_string());
 
-        ui.add_space(18.0);
+                    egui::ComboBox::from_id_salt("titlebar_profile_selector")
+                        .selected_text(
+                            RichText::new(active_label)
+                                .size(12.0)
+                                .color(p.text_secondary),
+                        )
+                        .width(230.0)
+                        .show_ui(ui, |ui| {
+                            for profile in &self.snapshot.config.profiles {
+                                let label = format!(
+                                    "{} ({}@{})",
+                                    profile.name, profile.username, profile.host
+                                );
+                                if ui
+                                    .selectable_label(
+                                        self.selected_profile_id.as_deref()
+                                            == Some(profile.id.as_str()),
+                                        label,
+                                    )
+                                    .clicked()
+                                {
+                                    self.selected_profile_id = Some(profile.id.clone());
+                                }
+                            }
+                        });
 
-        let nav_items = [
-            (ActiveTab::Tunnels, txt.t("SSH 隧道", "SSH Tunnels")),
-            (ActiveTab::Monitor, txt.t("服务器看护", "Server & Docker")),
-            (ActiveTab::Diagnostics, txt.t("诊断日志", "Diagnostics")),
-            (ActiveTab::DataQuery, txt.t("轻量查库", "Data Query")),
-            (ActiveTab::Sync, txt.t("数据同步", "Data Sync")),
-            (ActiveTab::Agent, txt.t("运维 Agent", "Ops Agent")),
-        ];
+                    // Draggable spacer
+                    let drag_w = (ui.available_width() - 104.0).max(24.0);
+                    let (_, drag_resp) =
+                        ui.allocate_exact_size(Vec2::new(drag_w, 40.0), Sense::click_and_drag());
+                    if drag_resp.drag_started_by(egui::PointerButton::Primary) {
+                        ctx.send_viewport_cmd(ViewportCommand::StartDrag);
+                    }
+                    if drag_resp.double_clicked() {
+                        let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                        ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                    }
+
+                    // Minimal window controls
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(icons::X).size(14.0).color(p.text_secondary),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .min_size(Vec2::new(30.0, 26.0))
+                                .corner_radius(CornerRadius::same(7)),
+                            )
+                            .clicked()
+                        {
+                            ctx.send_viewport_cmd(ViewportCommand::Close);
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(icons::SQUARE)
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .min_size(Vec2::new(30.0, 26.0))
+                                .corner_radius(CornerRadius::same(7)),
+                            )
+                            .clicked()
+                        {
+                            let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+                            ctx.send_viewport_cmd(ViewportCommand::Maximized(!is_max));
+                        }
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(icons::MINUS)
+                                        .size(14.0)
+                                        .color(p.text_secondary),
+                                )
+                                .fill(Color32::TRANSPARENT)
+                                .stroke(Stroke::NONE)
+                                .min_size(Vec2::new(30.0, 26.0))
+                                .corner_radius(CornerRadius::same(7)),
+                            )
+                            .clicked()
+                        {
+                            ctx.send_viewport_cmd(ViewportCommand::Minimized(true));
+                        }
+                    });
+                });
+    }
+
+    fn render_sidebar(&mut self, ui: &mut Ui, p: &Palette, txt: &Text) {
+        let rect = ui.max_rect();
+        ui.painter().line_segment(
+            [
+                Pos2::new(rect.right(), rect.top()),
+                Pos2::new(rect.right(), rect.bottom()),
+            ],
+            Stroke::new(1.0_f32, p.border),
+        );
+
+        let active_tunnels = self
+            .snapshot
+            .tunnels
+            .iter()
+            .filter(|t| matches!(t.state, TunnelState::Connected))
+            .count();
+        let container_count = self.snapshot.containers.len();
+
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(txt.t("工作区", "WORKSPACE"))
+                .size(10.5)
+                .color(p.text_muted)
+                .strong(),
+        );
+        ui.add_space(4.0);
 
         let prev_tab = self.active_tab;
-        for (tab, label) in nav_items {
-            let selected = self.active_tab == tab;
-            let fill = if selected { p.accent_soft } else { egui::Color32::TRANSPARENT };
-            let text_color = if selected { p.accent } else { p.text_secondary };
+        self.render_nav_item(
+            ui,
+            ActiveTab::Overview,
+            icons::SQUARES_FOUR,
+            txt.t("总览与隧道", "Overview"),
+            Some((
+                active_tunnels.to_string(),
+                if active_tunnels > 0 { p.success } else { p.text_muted },
+            )),
+            p,
+        );
+        self.render_nav_item(
+            ui,
+            ActiveTab::Docker,
+            icons::STACK,
+            txt.t("容器与磁盘", "Containers"),
+            if container_count > 0 {
+                Some((container_count.to_string(), p.text_muted))
+            } else {
+                None
+            },
+            p,
+        );
+        self.render_nav_item(
+            ui,
+            ActiveTab::Diagnostics,
+            icons::LIST_BULLETS,
+            txt.t("诊断日志", "Diagnostics"),
+            None,
+            p,
+        );
 
-            let resp = Frame::new()
-                .fill(fill)
-                .corner_radius(CornerRadius::same(7))
-                .inner_margin(Margin::symmetric(12, 8))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal(|ui| {
-                        let (bar_rect, _) =
-                            ui.allocate_exact_size(Vec2::new(3.0, 14.0), Sense::hover());
-                        if selected {
-                            ui.painter()
-                                .rect_filled(bar_rect, CornerRadius::same(2), p.accent);
-                        }
-                        ui.label(RichText::new(label).size(13.0).color(text_color).strong());
-                    });
-                })
-                .response
-                .interact(Sense::click());
+        ui.add_space(16.0);
+        ui.label(
+            RichText::new(txt.t("数据与智能", "DATA & AI"))
+                .size(10.5)
+                .color(p.text_muted)
+                .strong(),
+        );
+        ui.add_space(4.0);
 
-            if resp.clicked() {
-                self.active_tab = tab;
-            }
-        }
+        self.render_nav_item(
+            ui,
+            ActiveTab::DataQuery,
+            icons::DATABASE,
+            txt.t("轻量查库", "Data Query"),
+            None,
+            p,
+        );
+        self.render_nav_item(
+            ui,
+            ActiveTab::Sync,
+            icons::GIT_DIFF,
+            txt.t("数据同步", "Data Sync"),
+            None,
+            p,
+        );
+        self.render_nav_item(
+            ui,
+            ActiveTab::Agent,
+            icons::SPARKLE,
+            txt.t("运维 Agent", "Ops Agent"),
+            None,
+            p,
+        );
 
         if self.active_tab != prev_tab {
             self.ipc.send(IpcRequest::SetMonitorViewActive {
-                active: self.active_tab == ActiveTab::Monitor,
+                active: self.active_tab == ActiveTab::Docker,
             });
         }
 
-        // Bottom utility controls (Theme & Language)
+        // Bottom: Mini Server RAM Health Card + Theme/Language toggle
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.add_space(8.0);
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                let theme_label = if p.is_dark {
-                    txt.t("浅色", "Light")
+                let (t_icon, t_label) = if p.is_dark {
+                    (icons::SUN, txt.t("浅色", "Light"))
                 } else {
-                    txt.t("深色", "Dark")
+                    (icons::MOON, txt.t("深色", "Dark"))
                 };
-                if ui.button(theme_label).clicked() {
+                if ghost_button(ui, &format!("{t_icon}  {t_label}"), p.text_secondary).clicked() {
                     self.theme_mode = if p.is_dark {
                         ThemeMode::Light
                     } else {
@@ -298,11 +475,11 @@ impl DtmGuiApp {
                     self.ipc.send(IpcRequest::UpdateUiConfig { ui: ui_cfg });
                 }
 
-                let lang_label = match self.language {
-                    UiLanguage::ZhCn => "EN",
-                    UiLanguage::EnUs => "中文",
+                let lang_text = match self.language {
+                    UiLanguage::ZhCn => format!("{}  EN", icons::TRANSLATE),
+                    UiLanguage::EnUs => format!("{}  中文", icons::TRANSLATE),
                 };
-                if ui.button(lang_label).clicked() {
+                if ghost_button(ui, &lang_text, p.text_secondary).clicked() {
                     self.language = match self.language {
                         UiLanguage::ZhCn => UiLanguage::EnUs,
                         UiLanguage::EnUs => UiLanguage::ZhCn,
@@ -312,291 +489,243 @@ impl DtmGuiApp {
                     self.ipc.send(IpcRequest::UpdateUiConfig { ui: ui_cfg });
                 }
             });
-            ui.separator();
+
+            ui.add_space(6.0);
+
+            // Mini Remote RAM Health Card in sidebar footer (signature Nordic Studio detail!)
+            let active_pid = self.current_profile_id();
+            let metrics = active_pid
+                .as_deref()
+                .and_then(|pid| self.snapshot.metrics.iter().find(|m| m.profile_id == pid));
+
+            let (mem_pct, mem_used, mem_total) = metrics
+                .map(|m| (m.mem_usage_percent(), m.mem_used_mb, m.mem_total_mb))
+                .unwrap_or((0.0, 0, 0));
+            let mem_color = if mem_pct >= 85.0 {
+                p.danger
+            } else if mem_pct >= 70.0 {
+                p.warning
+            } else {
+                p.success
+            };
+
+            Frame::new()
+                .fill(p.bg_card)
+                .stroke(Stroke::new(1.0_f32, p.border))
+                .corner_radius(CornerRadius::same(11))
+                .inner_margin(Margin::same(11))
+                .shadow(if p.is_dark {
+                    Shadow::NONE
+                } else {
+                    Shadow {
+                        offset: [0, 2],
+                        blur: 8,
+                        spread: 0,
+                        color: Color32::from_black_alpha(10),
+                    }
+                })
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(ui.available_width(), 52.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(txt.t("云端底座内存", "Remote RAM"))
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(bold_text(
+                                        if mem_total > 0 {
+                                            format!("{mem_pct:.1}%")
+                                        } else {
+                                            "--".to_string()
+                                        },
+                                        11.5,
+                                        mem_color,
+                                    ));
+                                });
+                            });
+                            ui.add_space(4.0);
+                            slim_progress_bar(ui, mem_pct / 100.0, mem_color, p);
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let used_s = if mem_total > 0 {
+                                    format!("{mem_used} MB")
+                                } else {
+                                    "--".to_string()
+                                };
+                                let tot_s = if mem_total > 0 {
+                                    format!("{:.1} GB", mem_total as f32 / 1024.0)
+                                } else {
+                                    "--".to_string()
+                                };
+                                ui.label(RichText::new(used_s).monospace().size(10.5).color(p.text_muted));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(RichText::new(tot_s).monospace().size(10.5).color(p.text_muted));
+                                });
+                            });
+                        },
+                    );
+                });
         });
     }
 
-    fn render_top_bar(&mut self, ui: &mut Ui, p: &Palette, txt: &Text) {
-        ui.horizontal_centered(|ui| {
-            let active_id = self.current_profile_id();
-            let active_label = active_id
-                .as_deref()
-                .and_then(|id| self.snapshot.config.profiles.iter().find(|pr| pr.id == id))
-                .map(|pr| format!("{}  ({}@{})", pr.name, pr.username, pr.host))
-                .unwrap_or_else(|| txt.t("暂无服务器 Profile", "No Server Profile").to_string());
+    fn render_nav_item(
+        &mut self,
+        ui: &mut Ui,
+        tab: ActiveTab,
+        icon: &str,
+        label: &str,
+        badge: Option<(String, Color32)>,
+        p: &Palette,
+    ) {
+        let selected = self.active_tab == tab;
+        let fill = if selected {
+            p.bg_nav_active
+        } else {
+            Color32::TRANSPARENT
+        };
+        let shadow = if selected && !p.is_dark {
+            Shadow {
+                offset: [0, 1],
+                blur: 4,
+                spread: 0,
+                color: Color32::from_black_alpha(12),
+            }
+        } else {
+            Shadow::NONE
+        };
 
-            egui::ComboBox::from_id_salt("profile_selector")
-                .selected_text(RichText::new(active_label).size(13.0).color(p.text_primary))
-                .width(260.0)
-                .show_ui(ui, |ui| {
-                    for profile in &self.snapshot.config.profiles {
-                        let label = format!("{} ({}@{})", profile.name, profile.username, profile.host);
-                        if ui
-                            .selectable_label(
-                                self.selected_profile_id.as_deref() == Some(profile.id.as_str()),
-                                label,
-                            )
-                            .clicked()
-                        {
-                            self.selected_profile_id = Some(profile.id.clone());
-                        }
+        let resp = Frame::new()
+            .fill(fill)
+            .corner_radius(CornerRadius::same(8))
+            .inner_margin(Margin::symmetric(10, 7))
+            .shadow(shadow)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 9.0;
+                    ui.label(RichText::new(icon).size(15.0).color(if selected {
+                        p.text_primary
+                    } else {
+                        p.text_muted
+                    }));
+                    ui.label(RichText::new(label).size(12.5).color(if selected {
+                        p.text_primary
+                    } else {
+                        p.text_secondary
+                    }));
+                    if let Some((btext, bcolor)) = badge {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(
+                                RichText::new(btext)
+                                    .monospace()
+                                    .size(11.0)
+                                    .strong()
+                                    .color(bcolor),
+                            );
+                        });
                     }
                 });
+            })
+            .response
+            .interact(Sense::click());
+
+        if resp.clicked() {
+            self.active_tab = tab;
+        }
+    }
+
+    fn render_overview_view(&mut self, ui: &mut Ui, p: &Palette, txt: &Text) {
+        let active_pid = self.current_profile_id();
+
+        // Editorial Page Header + Compact Action Buttons
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(bold_text(
+                    txt.t("总览与 SSH 隧道", "Overview & SSH Tunnels"),
+                    18.5,
+                    p.text_primary,
+                ));
+                ui.label(
+                    RichText::new(txt.t(
+                        "主会话复用中 · 断网与休眠自动重连已就绪",
+                        "Multiplexed primary SSH session · Auto-reconnect enabled",
+                    ))
+                    .size(12.0)
+                    .color(p.text_secondary),
+                );
+            });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button(RichText::new(txt.t("断开全部", "Stop All")).color(p.danger))
+                if soft_button(ui, icons::POWER, txt.t("断开全部", "Stop All"), p.danger, p)
                     .clicked()
                 {
                     self.ipc.send(IpcRequest::StopAllTunnels);
                 }
-
-                if let Some(pid) = active_id {
-                    if ui.button(txt.t("系统终端", "Terminal")).clicked() {
+                if let Some(pid) = active_pid.clone() {
+                    if soft_button(
+                        ui,
+                        icons::TERMINAL_WINDOW,
+                        txt.t("终端 SSH", "Terminal"),
+                        p.text_primary,
+                        p,
+                    )
+                    .clicked()
+                    {
                         self.ipc
                             .send(IpcRequest::OpenSystemTerminal { profile_id: pid.clone() });
                     }
-                    if ui.button(txt.t("测试连接", "Test SSH")).clicked() {
+                    if soft_button(
+                        ui,
+                        icons::LIGHTNING,
+                        txt.t("测速", "Test"),
+                        p.text_primary,
+                        p,
+                    )
+                    .clicked()
+                    {
                         self.ipc
                             .send(IpcRequest::TestConnection { profile_id: pid.clone() });
                     }
-                    if accent_button(ui, txt.t("一键自检", "Preflight"), p).clicked() {
+                    if primary_button(ui, icons::SHIELD_CHECK, txt.t("一键自检", "Preflight"), p)
+                        .clicked()
+                    {
                         self.ipc.send(IpcRequest::RunPreflight { profile_id: pid });
                     }
                 }
             });
         });
-    }
-
-    fn render_tunnels_view(&mut self, ui: &mut Ui, p: &Palette, txt: &Text) {
-        let active_profile_id = self.current_profile_id();
-        let active_count = self
-            .snapshot
-            .tunnels
-            .iter()
-            .filter(|t| matches!(t.state, TunnelState::Connected))
-            .count();
-        let total_conns: u32 = self.snapshot.tunnels.iter().map(|t| t.active_connections).sum();
-        let total_rate: u64 = self
-            .snapshot
-            .tunnels
-            .iter()
-            .map(|t| t.tx_rate_bps + t.rx_rate_bps)
-            .sum();
-        let mem_pct = active_profile_id
-            .as_deref()
-            .and_then(|pid| self.snapshot.metrics.iter().find(|m| m.profile_id == pid))
-            .map(|m| format!("{:.0}%", m.mem_usage_percent()))
-            .unwrap_or_else(|| "--".to_string());
-
-        // KPI strip
-        ui.columns(4, |cols| {
-            render_kpi_card(
-                &mut cols[0],
-                txt.t("在线隧道", "Active Tunnels"),
-                &active_count.to_string(),
-                p.success,
-                p,
-            );
-            render_kpi_card(
-                &mut cols[1],
-                txt.t("活跃连接", "Connections"),
-                &total_conns.to_string(),
-                p.accent,
-                p,
-            );
-            render_kpi_card(
-                &mut cols[2],
-                txt.t("实时吞吐", "Throughput"),
-                &format_rate(total_rate),
-                p.text_primary,
-                p,
-            );
-            render_kpi_card(
-                &mut cols[3],
-                txt.t("远端内存", "Remote RAM"),
-                &mem_pct,
-                p.warning,
-                p,
-            );
-        });
 
         ui.add_space(16.0);
 
-        if self.snapshot.config.profiles.is_empty() {
-            card_frame(p).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.add_space(16.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new(txt.t("开始配置你的第一台开发服务器", "Configure Your First Dev Server"))
-                            .size(16.0)
-                            .strong()
-                            .color(p.text_primary),
-                    );
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(txt.t(
-                            "可直接导入本机 ~/.ssh/config，或参考 config.example.toml 编辑配置。",
-                            "Import directly from ~/.ssh/config or edit config.toml using config.example.toml.",
-                        ))
-                        .size(12.5)
-                        .color(p.text_secondary),
-                    );
-                    ui.add_space(14.0);
-                    if accent_button(ui, txt.t("导入 ~/.ssh/config", "Import ~/.ssh/config"), p)
-                        .clicked()
-                    {
-                        self.ipc.send(IpcRequest::ImportSshConfig { path: None });
-                    }
-                });
-                ui.add_space(16.0);
-            });
-            return;
-        }
-
-        let Some(profile) = active_profile_id
-            .as_deref()
-            .and_then(|pid| self.snapshot.config.profiles.iter().find(|pr| pr.id == pid))
-            .cloned()
-        else {
-            return;
-        };
-
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(txt.t("端口转发规则", "Forwarding Rules"))
-                    .size(14.5)
-                    .strong()
-                    .color(p.text_primary),
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(txt.t("导入 ~/.ssh/config", "Import SSH Config")).clicked() {
-                    self.ipc.send(IpcRequest::ImportSshConfig { path: None });
-                }
-            });
-        });
-
-        ui.add_space(6.0);
-
-        if profile.tunnels.is_empty() {
-            subtle_card_frame(p).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(
-                    RichText::new(txt.t(
-                        "当前 Profile 尚未添加转发规则，请在 config.toml 中配置 [[profiles.tunnels]]。",
-                        "No tunnel rules configured for this profile yet.",
-                    ))
-                    .color(p.text_secondary),
-                );
-            });
-            return;
-        }
-
-        for rule in &profile.tunnels {
-            let runtime = self
-                .snapshot
-                .tunnels
-                .iter()
-                .find(|t| t.profile_id == profile.id && t.tunnel_id == rule.id);
-
-            let (state_text, state_color, is_running) = match runtime.map(|r| &r.state) {
-                Some(TunnelState::Connected) => (txt.t("在线", "Online"), p.success, true),
-                Some(TunnelState::Connecting) => (txt.t("连接中", "Connecting"), p.warning, true),
-                Some(TunnelState::Reconnecting { .. }) => {
-                    (txt.t("重连中", "Reconnecting"), p.warning, true)
-                }
-                Some(TunnelState::Error { .. }) => (txt.t("异常", "Error"), p.danger, false),
-                _ => (txt.t("已停止", "Stopped"), p.text_muted, false),
-            };
-
-            let mode_badge = match rule.mode {
-                ForwardMode::Local => "-L",
-                ForwardMode::Remote => "-R",
-                ForwardMode::DynamicSocks5 => "-D",
-            };
-
-            card_frame(p).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    mono_tag(ui, mode_badge, p);
-                    ui.label(RichText::new(&rule.name).size(14.0).strong().color(p.text_primary));
-                    status_pill(ui, state_text, state_color);
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if is_running {
-                            if ui.button(txt.t("停止", "Stop")).clicked() {
-                                self.ipc.send(IpcRequest::StopTunnel {
-                                    profile_id: profile.id.clone(),
-                                    tunnel_id: rule.id.clone(),
-                                });
-                            }
-                        } else if accent_button(ui, txt.t("启动", "Start"), p).clicked() {
-                            self.ipc.send(IpcRequest::StartTunnel {
-                                profile_id: profile.id.clone(),
-                                tunnel_id: rule.id.clone(),
-                            });
-                        }
-                    });
-                });
-
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    let route = match rule.mode {
-                        ForwardMode::Local => format!(
-                            "{}:{}  →  {}:{}",
-                            rule.local_host, rule.local_port, rule.remote_host, rule.remote_port
-                        ),
-                        ForwardMode::Remote => format!(
-                            "{}:{}  ←  {}:{}",
-                            rule.local_host, rule.local_port, rule.remote_host, rule.remote_port
-                        ),
-                        ForwardMode::DynamicSocks5 => {
-                            format!("SOCKS5  {}:{}", rule.local_host, rule.local_port)
-                        }
-                    };
-                    ui.label(RichText::new(route).monospace().size(12.0).color(p.text_secondary));
-
-                    if let Some(rt) = runtime {
-                        ui.separator();
-                        ui.label(
-                            RichText::new(format!(
-                                "↑ {}  ↓ {}  ·  {}  ·  重连 {}",
-                                format_rate(rt.tx_rate_bps),
-                                format_rate(rt.rx_rate_bps),
-                                format_uptime(rt.connected_since),
-                                rt.reconnect_count
-                            ))
-                            .size(11.5)
-                            .color(p.text_muted),
-                        );
-                    }
-                });
-            });
-            ui.add_space(8.0);
-        }
-    }
-
-    fn render_monitor_view(&mut self, ui: &mut Ui, p: &Palette, txt: &Text) {
-        let active_pid = self.current_profile_id();
+        // Top Bento Row: 3 Elevated White Telemetry Cards
         let metrics = active_pid
             .as_deref()
             .and_then(|pid| self.snapshot.metrics.iter().find(|m| m.profile_id == pid))
             .cloned();
 
-        // 3-column Sparkline Metric Cards
         ui.columns(3, |cols| {
             let cpu = metrics.as_ref().map(|m| m.cpu_percent).unwrap_or(0.0);
             let cpu_pts: Vec<f32> = metrics
                 .as_ref()
                 .map(|m| m.trend.iter().map(|pt| pt.cpu_percent).collect())
                 .unwrap_or_default();
-            card_frame(p).show(&mut cols[0], |ui| {
-                ui.label(RichText::new("CPU").size(12.0).color(p.text_muted));
-                ui.label(RichText::new(format!("{cpu:.1}%")).size(24.0).strong().color(p.text_primary));
-                slim_progress_bar(ui, cpu / 100.0, p.accent, p);
-                ui.add_space(8.0);
-                sparkline(ui, &cpu_pts, 100.0, p.accent, 42.0, p);
+            bento_card(p).show(&mut cols[0], |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(txt.t("CPU 负载", "CPU Load")).size(12.0).color(p.text_secondary));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        mono_tag(ui, txt.t("实时", "Live"), p);
+                    });
+                });
+                ui.add_space(2.0);
+                ui.label(bold_text(format!("{cpu:.1}%"), 24.0, p.text_primary));
+                ui.add_space(6.0);
+                sparkline(ui, &cpu_pts, 100.0, p.accent, 38.0, p);
             });
 
             let mem_pct = metrics.as_ref().map(|m| m.mem_usage_percent()).unwrap_or(0.0);
@@ -615,22 +744,17 @@ impl DtmGuiApp {
             } else {
                 p.success
             };
-            card_frame(p).show(&mut cols[1], |ui| {
+            bento_card(p).show(&mut cols[1], |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(txt.t("内存", "Memory")).size(12.0).color(p.text_muted));
+                    ui.label(RichText::new(txt.t("内存水位", "Memory")).size(12.0).color(p.text_secondary));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(mem_sub).monospace().size(11.0).color(p.text_secondary));
+                        ui.label(RichText::new(mem_sub).monospace().size(11.0).color(p.text_muted));
                     });
                 });
-                ui.label(
-                    RichText::new(format!("{mem_pct:.1}%"))
-                        .size(24.0)
-                        .strong()
-                        .color(mem_color),
-                );
-                slim_progress_bar(ui, mem_pct / 100.0, mem_color, p);
-                ui.add_space(8.0);
-                sparkline(ui, &mem_pts, 100.0, mem_color, 42.0, p);
+                ui.add_space(2.0);
+                ui.label(bold_text(format!("{mem_pct:.1}%"), 24.0, mem_color));
+                ui.add_space(6.0);
+                sparkline(ui, &mem_pts, 100.0, mem_color, 38.0, p);
             });
 
             let (disk_pct, disk_sub, swap_sub) = metrics
@@ -648,56 +772,264 @@ impl DtmGuiApp {
                     )
                 })
                 .unwrap_or((0.0, "-- / -- GB".to_string(), "Swap --".to_string()));
-            let swap_pts: Vec<f32> = metrics
-                .as_ref()
-                .map(|m| m.trend.iter().map(|pt| pt.swap_percent).collect())
-                .unwrap_or_default();
-            card_frame(p).show(&mut cols[2], |ui| {
+            bento_card(p).show(&mut cols[2], |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(txt.t("系统盘", "Disk")).size(12.0).color(p.text_muted));
+                    ui.label(RichText::new(txt.t("系统盘 & Swap", "Disk & Swap")).size(12.0).color(p.text_secondary));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(disk_sub).monospace().size(11.0).color(p.text_secondary));
+                        ui.label(RichText::new(disk_sub).monospace().size(11.0).color(p.text_muted));
                     });
                 });
-                ui.label(
-                    RichText::new(format!("{disk_pct:.1}%"))
-                        .size(24.0)
-                        .strong()
-                        .color(p.text_primary),
-                );
+                ui.add_space(2.0);
+                ui.label(bold_text(format!("{disk_pct:.1}%"), 24.0, p.text_primary));
+                ui.add_space(10.0);
                 slim_progress_bar(ui, disk_pct / 100.0, p.accent, p);
-                ui.add_space(4.0);
-                ui.label(RichText::new(swap_sub).size(11.0).color(p.text_muted));
-                sparkline(ui, &swap_pts, 100.0, p.warning, 24.0, p);
+                ui.add_space(8.0);
+                ui.label(RichText::new(swap_sub).monospace().size(11.0).color(p.text_muted));
             });
         });
 
-        ui.add_space(16.0);
+        ui.add_space(20.0);
 
-        // Docker Toolbar & Disk Usage Bar
+        if self.snapshot.config.profiles.is_empty() {
+            bento_card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add_space(18.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(RichText::new(icons::PLUGS_CONNECTED).size(28.0).color(p.text_muted));
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new(txt.t("尚未配置服务器 Profile", "No Server Profile Yet"))
+                            .size(15.0)
+                            .strong(),
+                    );
+                    ui.add_space(6.0);
+                    if primary_button(
+                        ui,
+                        icons::DOWNLOAD_SIMPLE,
+                        txt.t("导入 ~/.ssh/config", "Import ~/.ssh/config"),
+                        p,
+                    )
+                    .clicked()
+                    {
+                        self.ipc.send(IpcRequest::ImportSshConfig { path: None });
+                    }
+                });
+                ui.add_space(18.0);
+            });
+            return;
+        }
+
+        let Some(profile) = active_pid
+            .as_deref()
+            .and_then(|pid| self.snapshot.config.profiles.iter().find(|pr| pr.id == pid))
+            .cloned()
+        else {
+            return;
+        };
+
+        // Tunnel Grid Section Header
         ui.horizontal(|ui| {
+            ui.label(bold_text(
+                txt.t("端口转发服务", "Port Forwarding Services"),
+                14.0,
+                p.text_primary,
+            ));
             ui.label(
-                RichText::new(txt.t("Docker 容器", "Docker Containers"))
-                    .size(14.5)
-                    .strong()
-                    .color(p.text_primary),
+                RichText::new(format!("· {} 条规则", profile.tunnels.len()))
+                    .size(12.0)
+                    .color(p.text_muted),
             );
-            if let Some(df) = &self.docker_disk {
-                mono_tag(
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ghost_button(
                     ui,
-                    &format!("Images {} (可回收 {})", df.images_size, df.images_reclaimable),
-                    p,
+                    &format!("{}  {}", icons::DOWNLOAD_SIMPLE, txt.t("导入 ~/.ssh/config", "Import SSH Config")),
+                    p.text_secondary,
+                )
+                .clicked()
+                {
+                    self.ipc.send(IpcRequest::ImportSshConfig { path: None });
+                }
+            });
+        });
+
+        ui.add_space(8.0);
+
+        // 2x2 Elevated Bento Tunnel Cards with vivid colored service badges!
+        for pair in profile.tunnels.chunks(2) {
+            ui.columns(2, |cols| {
+                for (col_idx, rule) in pair.iter().enumerate() {
+                    let runtime = self
+                        .snapshot
+                        .tunnels
+                        .iter()
+                        .find(|t| t.profile_id == profile.id && t.tunnel_id == rule.id);
+
+                    let (is_running, status_footer, status_color) = match runtime.map(|r| &r.state)
+                    {
+                        Some(TunnelState::Connected) => {
+                            let rt = runtime.unwrap();
+                            (
+                                true,
+                                format!(
+                                    "●  ↑ {} · ↓ {}",
+                                    format_rate(rt.tx_rate_bps),
+                                    format_rate(rt.rx_rate_bps)
+                                ),
+                                p.success,
+                            )
+                        }
+                        Some(TunnelState::Connecting) => {
+                            (true, txt.t("●  正在建立 SSH 通道...", "●  Connecting...").to_string(), p.warning)
+                        }
+                        Some(TunnelState::Reconnecting { attempt }) => (
+                            true,
+                            format!("●  自动重连中 (#{attempt})"),
+                            p.warning,
+                        ),
+                        Some(TunnelState::Error { message }) => {
+                            (false, format!("●  {message}"), p.danger)
+                        }
+                        _ => {
+                            let hint = if rule.auto_wake_container {
+                                txt.t("空闲 · 自动唤醒容器已开启", "Idle · Auto-wake enabled")
+                            } else {
+                                txt.t("空闲 · 点击右侧开关启动", "Idle · Toggle to start")
+                            };
+                            (false, hint.to_string(), p.text_muted)
+                        }
+                    };
+
+                    let mode_badge = match rule.mode {
+                        ForwardMode::Local => "-L",
+                        ForwardMode::Remote => "-R",
+                        ForwardMode::DynamicSocks5 => "-D",
+                    };
+
+                    bento_card(p).show(&mut cols[col_idx], |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            service_badge(ui, rule.service);
+                            ui.add_space(4.0);
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 3.0;
+                                ui.horizontal(|ui| {
+                                    ui.label(bold_text(&rule.name, 14.0, p.text_primary));
+                                    mono_tag(ui, mode_badge, p);
+                                });
+                                let route = match rule.mode {
+                                    ForwardMode::Local => format!(
+                                        "{}:{} → {}",
+                                        rule.local_host, rule.local_port, rule.remote_port
+                                    ),
+                                    ForwardMode::Remote => format!(
+                                        "{}:{} ← {}",
+                                        rule.local_host, rule.local_port, rule.remote_port
+                                    ),
+                                    ForwardMode::DynamicSocks5 => {
+                                        format!("SOCKS5 {}:{}", rule.local_host, rule.local_port)
+                                    }
+                                };
+                                ui.label(
+                                    RichText::new(route)
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                );
+                            });
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if toggle_switch(ui, is_running, p).clicked() {
+                                        if is_running {
+                                            self.ipc.send(IpcRequest::StopTunnel {
+                                                profile_id: profile.id.clone(),
+                                                tunnel_id: rule.id.clone(),
+                                            });
+                                        } else {
+                                            self.ipc.send(IpcRequest::StartTunnel {
+                                                profile_id: profile.id.clone(),
+                                                tunnel_id: rule.id.clone(),
+                                            });
+                                        }
+                                    }
+                                },
+                            );
+                        });
+
+                        ui.add_space(10.0);
+                        hairline_divider(ui, p);
+                        ui.add_space(8.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(&status_footer)
+                                    .monospace()
+                                    .size(11.0)
+                                    .color(status_color),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    let right_label = if is_running {
+                                        format_uptime(runtime.and_then(|r| r.connected_since))
+                                    } else {
+                                        txt.t("已停止", "Stopped").to_string()
+                                    };
+                                    ui.label(
+                                        RichText::new(right_label)
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    );
+                                },
+                            );
+                        });
+                    });
+                }
+            });
+            ui.add_space(12.0);
+        }
+    }
+
+    fn render_docker_view(&mut self, ui: &mut Ui, p: &Palette, txt: &Text) {
+        let active_pid = self.current_profile_id();
+
+        ui.horizontal(|ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(
+                    RichText::new(txt.t("Docker 容器与磁盘看护", "Docker Containers & Disk"))
+                        .size(17.5)
+                        .strong()
+                        .color(p.text_primary),
                 );
-            }
+                ui.label(
+                    RichText::new(txt.t(
+                        "仅在打开本页时按需采集容器级资源占用，关闭即停省算力",
+                        "Per-container stats collected on demand while this tab is open",
+                    ))
+                    .size(12.0)
+                    .color(p.text_secondary),
+                );
+            });
+
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(pid) = active_pid.clone() {
-                    if ui
-                        .button(RichText::new(txt.t("安全清理", "Safe Prune")).color(p.warning))
+                    if soft_button(ui, icons::BROOM, txt.t("安全清理", "Safe Prune"), p.warning, p)
                         .clicked()
                     {
                         self.confirm_prune_profile = Some(pid.clone());
                     }
-                    if ui.button(txt.t("检查磁盘", "Check Disk")).clicked() {
+                    if soft_button(
+                        ui,
+                        icons::HARD_DRIVE,
+                        txt.t("检查磁盘", "Check Disk"),
+                        p.text_primary,
+                        p,
+                    )
+                    .clicked()
+                    {
                         self.ipc
                             .send(IpcRequest::QueryDockerDiskUsage { profile_id: pid });
                     }
@@ -705,7 +1037,36 @@ impl DtmGuiApp {
             });
         });
 
-        ui.add_space(6.0);
+        ui.add_space(14.0);
+
+        if let Some(df) = &self.docker_disk {
+            bento_card(p).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icons::HARD_DRIVE).size(18.0).color(p.warning));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            RichText::new(format!(
+                                "镜像 {}（可回收 {}） · 构建缓存 {}",
+                                df.images_size, df.images_reclaimable, df.build_cache_size
+                            ))
+                            .size(13.0)
+                            .strong(),
+                        );
+                        ui.label(
+                            RichText::new(txt.t(
+                                "安全清理仅回收悬空镜像与构建缓存，绝不触碰数据卷（Volumes）",
+                                "Safe prune only reclaims dangling images and build cache; volumes are protected",
+                            ))
+                            .size(11.5)
+                            .color(p.text_muted),
+                        );
+                    });
+                });
+            });
+            ui.add_space(12.0);
+        }
 
         if self.snapshot.containers.is_empty() {
             subtle_card_frame(p).show(ui, |ui| {
@@ -722,90 +1083,134 @@ impl DtmGuiApp {
         }
 
         let pid_for_actions = active_pid.unwrap_or_default();
-        for c in &self.snapshot.containers {
-            let running = c.state == "running";
-            let (st_text, st_color) = if c.oom_killed {
-                ("OOMKilled", p.danger)
-            } else if running {
-                (txt.t("运行中", "Running"), p.success)
-            } else {
-                (txt.t("已停止", "Stopped"), p.text_muted)
-            };
+        grouped_list_frame(p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            for (idx, c) in self.snapshot.containers.iter().enumerate() {
+                if idx > 0 {
+                    hairline_divider(ui, p);
+                }
+                let running = c.state == "running";
+                let (st_text, st_color) = if c.oom_killed {
+                    ("OOMKilled", p.danger)
+                } else if running {
+                    (txt.t("运行中", "Running"), p.success)
+                } else {
+                    (txt.t("已停止", "Stopped"), p.text_muted)
+                };
 
-            card_frame(p).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&c.name).size(13.5).strong().color(p.text_primary));
-                    status_pill(ui, st_text, st_color);
-                    mono_tag(ui, &c.image, p);
-
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button(txt.t("日志", "Logs")).clicked() {
-                            self.ipc.send(IpcRequest::GetContainerLogs {
-                                profile_id: pid_for_actions.clone(),
-                                container_name: c.name.clone(),
-                                tail: 100,
-                            });
-                        }
-                        if running {
-                            if ui.button(txt.t("重启", "Restart")).clicked() {
-                                self.ipc.send(IpcRequest::DockerAction {
-                                    profile_id: pid_for_actions.clone(),
-                                    container_name: c.name.clone(),
-                                    op: DockerOp::Restart,
-                                });
-                            }
-                            if ui.button(txt.t("停止", "Stop")).clicked() {
-                                self.ipc.send(IpcRequest::DockerAction {
-                                    profile_id: pid_for_actions.clone(),
-                                    container_name: c.name.clone(),
-                                    op: DockerOp::Stop,
-                                });
-                            }
-                        } else if accent_button(ui, txt.t("启动", "Start"), p).clicked() {
-                            self.ipc.send(IpcRequest::DockerAction {
-                                profile_id: pid_for_actions.clone(),
-                                container_name: c.name.clone(),
-                                op: DockerOp::Start,
-                            });
-                        }
-                    });
-                });
-
-                if running {
-                    if let (Some(cpu), Some(mem_used)) = (c.cpu_percent, c.mem_used_mb) {
-                        ui.add_space(6.0);
+                Frame::new()
+                    .inner_margin(Margin::symmetric(16, 12))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
                         ui.horizontal(|ui| {
-                            let limit_str = c
-                                .mem_limit_mb
-                                .map(|l| format!("{mem_used} / {l} MB"))
-                                .unwrap_or_else(|| format!("{mem_used} MB"));
                             ui.label(
-                                RichText::new(format!("CPU {cpu:.1}%  ·  MEM {limit_str}"))
-                                    .monospace()
-                                    .size(11.5)
-                                    .color(p.text_secondary),
+                                RichText::new(icons::CUBE)
+                                    .size(15.0)
+                                    .color(if running { p.success } else { p.text_muted }),
+                            );
+                            ui.label(
+                                RichText::new(&c.name)
+                                    .size(13.0)
+                                    .strong()
+                                    .color(p.text_primary),
+                            );
+                            status_pill(ui, st_text, st_color, p);
+                            mono_tag(ui, &c.image, p);
+
+                            if running {
+                                if let (Some(cpu), Some(mem_used)) = (c.cpu_percent, c.mem_used_mb) {
+                                    let limit_str = c
+                                        .mem_limit_mb
+                                        .map(|l| format!("{mem_used}/{l}MB"))
+                                        .unwrap_or_else(|| format!("{mem_used}MB"));
+                                    ui.label(
+                                        RichText::new(format!("{cpu:.1}% · {limit_str}"))
+                                            .monospace()
+                                            .size(11.0)
+                                            .color(p.text_muted),
+                                    );
+                                }
+                            }
+
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    if ghost_button(
+                                        ui,
+                                        &format!("{} {}", icons::FILE_TEXT, txt.t("日志", "Logs")),
+                                        p.text_secondary,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.ipc.send(IpcRequest::GetContainerLogs {
+                                            profile_id: pid_for_actions.clone(),
+                                            container_name: c.name.clone(),
+                                            tail: 100,
+                                        });
+                                    }
+                                    if running {
+                                        if ghost_button(
+                                            ui,
+                                            &format!("{} {}", icons::ARROWS_CLOCKWISE, txt.t("重启", "Restart")),
+                                            p.text_secondary,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.ipc.send(IpcRequest::DockerAction {
+                                                profile_id: pid_for_actions.clone(),
+                                                container_name: c.name.clone(),
+                                                op: DockerOp::Restart,
+                                            });
+                                        }
+                                        if ghost_button(
+                                            ui,
+                                            &format!("{} {}", icons::STOP, txt.t("停止", "Stop")),
+                                            p.danger,
+                                        )
+                                        .clicked()
+                                        {
+                                            self.ipc.send(IpcRequest::DockerAction {
+                                                profile_id: pid_for_actions.clone(),
+                                                container_name: c.name.clone(),
+                                                op: DockerOp::Stop,
+                                            });
+                                        }
+                                    } else if ghost_button(
+                                        ui,
+                                        &format!("{} {}", icons::PLAY, txt.t("启动", "Start")),
+                                        p.success,
+                                    )
+                                    .clicked()
+                                    {
+                                        self.ipc.send(IpcRequest::DockerAction {
+                                            profile_id: pid_for_actions.clone(),
+                                            container_name: c.name.clone(),
+                                            op: DockerOp::Start,
+                                        });
+                                    }
+                                },
                             );
                         });
-                    }
-                }
-            });
-            ui.add_space(6.0);
-        }
+                    });
+            }
+        });
     }
 
     fn render_diagnostics_view(&mut self, ui: &mut Ui, p: &Palette, txt: &Text) {
         ui.label(
             RichText::new(txt.t("实时诊断日志", "Live Diagnostics"))
-                .size(15.0)
+                .size(17.5)
                 .strong()
                 .color(p.text_primary),
         );
-        ui.add_space(8.0);
-        card_frame(p).show(ui, |ui| {
+        ui.add_space(12.0);
+        bento_card(p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             if self.snapshot.recent_logs.is_empty() {
-                ui.label(RichText::new(txt.t("暂无日志记录。", "No diagnostic entries yet.")).color(p.text_muted));
+                ui.label(
+                    RichText::new(txt.t("暂无日志记录。", "No diagnostic entries yet."))
+                        .color(p.text_muted),
+                );
             } else {
                 for entry in self.snapshot.recent_logs.iter().rev() {
                     let (lvl, color) = match entry.level {
@@ -830,7 +1235,6 @@ impl DtmGuiApp {
     }
 
     fn render_modals(&mut self, ctx: &egui::Context, p: &Palette, txt: &Text) {
-        // 1. Pending interactive prompts (Host key verify & L3 approvals)
         if let Some(prompt) = self.snapshot.pending_prompts.first().cloned() {
             egui::Window::new(txt.t("安全确认", "Security Confirmation"))
                 .collapsible(false)
@@ -848,9 +1252,19 @@ impl DtmGuiApp {
                             ..
                         } => {
                             if *fingerprint_changed {
-                                status_pill(ui, txt.t("警告：服务器指纹已变更", "WARNING: Host Key Changed"), p.danger);
+                                status_pill(
+                                    ui,
+                                    txt.t("警告：服务器指纹已变更", "WARNING: Host Key Changed"),
+                                    p.danger,
+                                    p,
+                                );
                             } else {
-                                status_pill(ui, txt.t("首次连接指纹确认", "Verify New SSH Host Key"), p.warning);
+                                status_pill(
+                                    ui,
+                                    txt.t("首次连接指纹确认", "Verify New SSH Host Key"),
+                                    p.warning,
+                                    p,
+                                );
                             }
                             ui.add_space(8.0);
                             ui.label(format!("{host}:{port}  ({algorithm})"));
@@ -863,7 +1277,7 @@ impl DtmGuiApp {
                             target,
                             summary,
                         } => {
-                            status_pill(ui, "L3 高危操作审批", p.danger);
+                            status_pill(ui, "L3 高危操作审批", p.danger, p);
                             ui.add_space(8.0);
                             ui.label(RichText::new(format!("{action}  →  {target}")).strong());
                             ui.label(RichText::new(summary).color(p.text_secondary));
@@ -872,13 +1286,17 @@ impl DtmGuiApp {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if accent_button(ui, txt.t("信任并继续", "Approve"), p).clicked() {
+                            if primary_button(ui, icons::CHECK, txt.t("信任并继续", "Approve"), p)
+                                .clicked()
+                            {
                                 self.ipc.send(IpcRequest::ResolvePrompt {
                                     prompt_id: prompt.id.clone(),
                                     approved: true,
                                 });
                             }
-                            if ui.button(txt.t("拒绝", "Reject")).clicked() {
+                            if soft_button(ui, icons::X, txt.t("拒绝", "Reject"), p.text_secondary, p)
+                                .clicked()
+                            {
                                 self.ipc.send(IpcRequest::ResolvePrompt {
                                     prompt_id: prompt.id.clone(),
                                     approved: false,
@@ -889,7 +1307,6 @@ impl DtmGuiApp {
                 });
         }
 
-        // 2. Preflight Doctor modal
         if let Some(report) = self.preflight_modal.clone() {
             let mut open = true;
             egui::Window::new(txt.t("开发环境一键自检", "Environment Preflight"))
@@ -907,12 +1324,17 @@ impl DtmGuiApp {
                                     ui,
                                     if item.ok { "PASS" } else { "FAIL" },
                                     if item.ok { p.success } else { p.danger },
+                                    p,
                                 );
                                 ui.label(RichText::new(&item.step).strong());
                             });
                             ui.label(RichText::new(&item.detail).size(12.0).color(p.text_secondary));
                             if let Some(hint) = &item.fix_hint {
-                                ui.label(RichText::new(format!("建议: {hint}")).size(11.5).color(p.warning));
+                                ui.label(
+                                    RichText::new(format!("建议: {hint}"))
+                                        .size(11.5)
+                                        .color(p.warning),
+                                );
                             }
                         });
                         ui.add_space(6.0);
@@ -923,7 +1345,6 @@ impl DtmGuiApp {
             }
         }
 
-        // 3. Container logs modal
         if let Some((cname, logs)) = self.container_logs_modal.clone() {
             let mut open = true;
             egui::Window::new(format!("Logs · {cname}"))
@@ -940,7 +1361,6 @@ impl DtmGuiApp {
             }
         }
 
-        // 4. Safe Docker Prune confirmation modal
         if let Some(pid) = self.confirm_prune_profile.clone() {
             egui::Window::new(txt.t("确认安全清理 Docker 缓存", "Confirm Safe Docker Prune"))
                 .collapsible(false)
@@ -955,11 +1375,15 @@ impl DtmGuiApp {
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if accent_button(ui, txt.t("确认清理", "Prune Now"), p).clicked() {
+                            if primary_button(ui, icons::BROOM, txt.t("确认清理", "Prune Now"), p)
+                                .clicked()
+                            {
                                 self.ipc.send(IpcRequest::PruneDockerSafe { profile_id: pid });
                                 self.confirm_prune_profile = None;
                             }
-                            if ui.button(txt.t("取消", "Cancel")).clicked() {
+                            if soft_button(ui, "", txt.t("取消", "Cancel"), p.text_secondary, p)
+                                .clicked()
+                            {
                                 self.confirm_prune_profile = None;
                             }
                         });
@@ -969,16 +1393,11 @@ impl DtmGuiApp {
     }
 }
 
-fn render_kpi_card(ui: &mut Ui, label: &str, value: &str, value_color: egui::Color32, p: &Palette) {
-    card_frame(p).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(label).size(11.5).color(p.text_muted));
-        ui.add_space(2.0);
-        ui.label(RichText::new(value).size(20.0).strong().color(value_color));
-    });
-}
-
 impl eframe::App for DtmGuiApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        egui::Rgba::TRANSPARENT.to_array()
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_ipc_updates();
 
@@ -989,139 +1408,202 @@ impl eframe::App for DtmGuiApp {
         }
         let txt = Text::new(self.language);
 
-        egui::SidePanel::left("nav_rail")
-            .resizable(false)
-            .exact_width(196.0)
-            .frame(
-                Frame::new()
-                    .fill(palette.bg_sidebar)
-                    .stroke(Stroke::new(1.0_f32, palette.border))
-                    .inner_margin(Margin::symmetric(12, 10)),
-            )
-            .show(ctx, |ui| {
-                self.render_sidebar(ui, &palette, &txt);
-            });
-
-        egui::TopBottomPanel::top("top_toolbar")
-            .exact_height(52.0)
-            .frame(
-                Frame::new()
-                    .fill(palette.bg_canvas)
-                    .stroke(Stroke::new(1.0_f32, palette.border))
-                    .inner_margin(Margin::symmetric(20, 8)),
-            )
-            .show(ctx, |ui| {
-                self.render_top_bar(ui, &palette, &txt);
-            });
-
+        // Rounded outer desktop window shell (14px smooth corners on transparent viewport)
         egui::CentralPanel::default()
             .frame(
                 Frame::new()
                     .fill(palette.bg_canvas)
-                    .inner_margin(Margin::same(20)),
+                    .stroke(Stroke::new(1.0_f32, palette.border_strong))
+                    .corner_radius(CornerRadius::same(14))
+                    .inner_margin(Margin::same(1)),
             )
             .show(ctx, |ui| {
-                if let Some((msg, is_err)) = self.toast.clone() {
-                    let accent = if is_err { palette.danger } else { palette.success };
-                    Frame::new()
-                        .fill(egui::Color32::from_rgba_unmultiplied(
-                            accent.r(),
-                            accent.g(),
-                            accent.b(),
-                            22,
-                        ))
-                        .stroke(Stroke::new(1.0_f32, accent))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::symmetric(12, 8))
-                        .show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(&msg).size(12.5).color(palette.text_primary));
-                                ui.with_layout(
-                                    egui::Layout::right_to_left(egui::Align::Center),
-                                    |ui| {
-                                        if ui.small_button("×").clicked() {
-                                            self.toast = None;
-                                        }
-                                    },
-                                );
-                            });
-                        });
-                    ui.add_space(12.0);
-                }
+                egui::TopBottomPanel::top("nordic_titlebar_inner")
+                    .exact_height(46.0)
+                    .frame(
+                        Frame::new()
+                            .fill(palette.bg_sidebar)
+                            .corner_radius(CornerRadius {
+                                nw: 13,
+                                ne: 13,
+                                sw: 0,
+                                se: 0,
+                            })
+                            .inner_margin(Margin::symmetric(16, 0)),
+                    )
+                    .show_inside(ui, |ui| {
+                        self.render_custom_titlebar_contents(ctx, ui, &palette, &txt);
+                    });
 
-                ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.active_tab {
-                    ActiveTab::Tunnels => self.render_tunnels_view(ui, &palette, &txt),
-                    ActiveTab::Monitor => self.render_monitor_view(ui, &palette, &txt),
-                    ActiveTab::Diagnostics => self.render_diagnostics_view(ui, &palette, &txt),
-                    ActiveTab::DataQuery => {
-                        card_frame(&palette).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new(txt.t("轻量只读查库与外联联动", "Lightweight Data Query"))
-                                    .size(15.0)
-                                    .strong(),
-                            );
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(txt.t(
-                                    "支持默认只读锁的 PostgreSQL / Redis / Neo4j 查询、Snippets 收藏与外部客户端一键联动。",
-                                    "Read-only-by-default PostgreSQL, Redis, and Neo4j queries with snippets and external client launch.",
-                                ))
-                                .color(palette.text_secondary),
-                            );
-                        });
-                    }
-                    ActiveTab::Sync => {
-                        let st = &self.snapshot.snapshot_stats;
-                        card_frame(&palette).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                ui.label(
-                                    RichText::new(txt.t("Git 式手动数据同步", "Git-Style Data Sync"))
-                                        .size(15.0)
-                                        .strong(),
-                                );
-                                mono_tag(
-                                    ui,
-                                    &format!(
-                                        "本地快照 {}/{} · {}",
-                                        st.snapshot_count,
-                                        st.max_retained,
-                                        format_bytes(st.total_bytes)
-                                    ),
-                                    &palette,
-                                );
+                egui::SidePanel::left("nordic_sidebar_inner")
+                    .resizable(false)
+                    .exact_width(204.0)
+                    .frame(
+                        Frame::new()
+                            .fill(palette.bg_sidebar)
+                            .corner_radius(CornerRadius {
+                                nw: 0,
+                                ne: 0,
+                                sw: 13,
+                                se: 0,
+                            })
+                            .inner_margin(Margin::symmetric(12, 12)),
+                    )
+                    .show_inside(ui, |ui| {
+                        self.render_sidebar(ui, &palette, &txt);
+                    });
+
+                egui::CentralPanel::default()
+                    .frame(
+                        Frame::new()
+                            .fill(palette.bg_canvas)
+                            .corner_radius(CornerRadius {
+                                nw: 0,
+                                ne: 0,
+                                sw: 0,
+                                se: 13,
+                            })
+                            .inner_margin(Margin::symmetric(24, 20)),
+                    )
+                    .show_inside(ui, |ui| {
+                        if let Some((msg, is_err)) = self.toast.clone() {
+                            let color = if is_err { palette.danger } else { palette.success };
+                            let icon = if is_err {
+                                icons::WARNING_CIRCLE
+                            } else {
+                                icons::CHECK_CIRCLE
+                            };
+                            Frame::new()
+                                .fill(palette.bg_card)
+                                .stroke(Stroke::new(1.0_f32, palette.border))
+                                .corner_radius(CornerRadius::same(10))
+                                .inner_margin(Margin::symmetric(12, 8))
+                                .shadow(palette.card_shadow)
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(icon).size(14.5).color(color));
+                                        ui.label(
+                                            RichText::new(&msg)
+                                                .size(12.0)
+                                                .color(palette.text_primary),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ghost_button(ui, icons::X, palette.text_muted)
+                                                    .clicked()
+                                                {
+                                                    self.toast = None;
+                                                }
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.add_space(12.0);
+                        }
+
+                        ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| match self.active_tab {
+                                ActiveTab::Overview => {
+                                    self.render_overview_view(ui, &palette, &txt)
+                                }
+                                ActiveTab::Docker => self.render_docker_view(ui, &palette, &txt),
+                                ActiveTab::Diagnostics => {
+                                    self.render_diagnostics_view(ui, &palette, &txt)
+                                }
+                                ActiveTab::DataQuery => {
+                                    bento_card(&palette).show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(icons::DATABASE)
+                                                    .size(16.0)
+                                                    .color(palette.accent),
+                                            );
+                                            ui.label(bold_text(
+                                                txt.t(
+                                                    "轻量只读查库与外联联动",
+                                                    "Lightweight Data Query",
+                                                ),
+                                                14.5,
+                                                palette.text_primary,
+                                            ));
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            RichText::new(txt.t(
+                                                "支持默认只读锁的 PostgreSQL / Redis / Neo4j 查询、Snippets 收藏与外部客户端一键联动。",
+                                                "Read-only-by-default PostgreSQL, Redis, and Neo4j queries with snippets and external client launch.",
+                                            ))
+                                            .color(palette.text_secondary),
+                                        );
+                                    });
+                                }
+                                ActiveTab::Sync => {
+                                    let st = &self.snapshot.snapshot_stats;
+                                    bento_card(&palette).show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(icons::GIT_DIFF)
+                                                    .size(16.0)
+                                                    .color(palette.accent),
+                                            );
+                                            ui.label(bold_text(
+                                                txt.t("Git 式手动数据同步", "Git-Style Data Sync"),
+                                                14.5,
+                                                palette.text_primary,
+                                            ));
+                                            mono_tag(
+                                                ui,
+                                                &format!(
+                                                    "本地快照 {}/{} · {}",
+                                                    st.snapshot_count,
+                                                    st.max_retained,
+                                                    format_bytes(st.total_bytes)
+                                                ),
+                                                &palette,
+                                            );
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            RichText::new(txt.t(
+                                                "支持明确方向的手动 Pull / Push、覆盖前自动快照回滚与异常自动善后清理。",
+                                                "Explicit manual Pull/Push with pre-overwrite local snapshots and guaranteed failure cleanup.",
+                                            ))
+                                            .color(palette.text_secondary),
+                                        );
+                                    });
+                                }
+                                ActiveTab::Agent => {
+                                    bento_card(&palette).show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(icons::SPARKLE)
+                                                    .size(16.0)
+                                                    .color(palette.accent),
+                                            );
+                                            ui.label(bold_text(
+                                                txt.t("轻量级内置运维 Agent", "Built-In Ops Agent"),
+                                                14.5,
+                                                palette.text_primary,
+                                            ));
+                                        });
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            RichText::new(txt.t(
+                                                "基于白名单 Tool 与 L1/L2/L3 审批闸门执行运维诊断与操作，严禁裸 Shell。",
+                                                "Allowlisted tool calling with L1/L2/L3 approval gates; no raw shell execution.",
+                                            ))
+                                            .color(palette.text_secondary),
+                                        );
+                                    });
+                                }
                             });
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(txt.t(
-                                    "支持明确方向的手动 Pull / Push、覆盖前自动快照回滚与异常自动善后清理。",
-                                    "Explicit manual Pull/Push with pre-overwrite local snapshots and guaranteed failure cleanup.",
-                                ))
-                                .color(palette.text_secondary),
-                            );
-                        });
-                    }
-                    ActiveTab::Agent => {
-                        card_frame(&palette).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.label(
-                                RichText::new(txt.t("轻量级内置运维 Agent", "Built-In Ops Agent"))
-                                    .size(15.0)
-                                    .strong(),
-                            );
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(txt.t(
-                                    "基于白名单 Tool 与 L1/L2/L3 审批闸门执行运维诊断与操作，严禁裸 Shell。",
-                                    "Allowlisted tool calling with L1/L2/L3 approval gates; no raw shell execution.",
-                                ))
-                                .color(palette.text_secondary),
-                            );
-                        });
-                    }
-                });
+                    });
             });
 
         self.render_modals(ctx, &palette, &txt);
