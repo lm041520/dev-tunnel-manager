@@ -22,6 +22,48 @@ impl Default for AppConfig {
     }
 }
 
+pub const MAX_JUMP_HOST_HOPS: usize = 4;
+
+impl AppConfig {
+    /// Validates ProxyJump chains across all profiles to prevent cycles and excessive hop depth.
+    pub fn validate_jump_hosts(&self) -> Result<(), String> {
+        let by_id: HashMap<&str, &ServerProfile> =
+            self.profiles.iter().map(|p| (p.id.as_str(), p)).collect();
+
+        for profile in &self.profiles {
+            let mut visited = vec![profile.id.as_str()];
+            let mut current = profile.jump_host_profile_id.as_deref();
+            let mut hops = 0usize;
+
+            while let Some(jump_id) = current {
+                hops += 1;
+                if hops > MAX_JUMP_HOST_HOPS {
+                    return Err(format!(
+                        "Profile '{}' exceeds maximum ProxyJump depth ({MAX_JUMP_HOST_HOPS})",
+                        profile.id
+                    ));
+                }
+                if visited.contains(&jump_id) {
+                    return Err(format!(
+                        "ProxyJump cycle detected involving profile '{}' -> '{jump_id}'",
+                        profile.id
+                    ));
+                }
+                let Some(next_profile) = by_id.get(jump_id) else {
+                    return Err(format!(
+                        "Profile '{}' references unknown jump host profile '{jump_id}'",
+                        profile.id
+                    ));
+                };
+                visited.push(jump_id);
+                current = next_profile.jump_host_profile_id.as_deref();
+            }
+        }
+
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {

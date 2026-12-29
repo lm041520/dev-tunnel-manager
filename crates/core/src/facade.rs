@@ -1,33 +1,49 @@
-use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use dtm_common::config::AppConfig;
 use dtm_common::ipc::{IpcEvent, IpcRequest, IpcResponse};
 use dtm_common::models::{
-    ConnectionTestResult, DiagnosticLevel, DiagnosticLogEntry, DockerDiskUsage, FullSnapshot,
-    LocalSnapshotStats, PreflightReport,
+    DiagnosticLevel, DiagnosticLogEntry, FullSnapshot, LocalSnapshotStats, PendingPrompt,
+    PromptKind,
 };
 use dtm_common::paths::AppPaths;
 use dtm_common::IPC_PROTOCOL_VERSION;
-use tokio::sync::{broadcast, RwLock};
+use tokio::sync::{broadcast, oneshot, RwLock};
 use tracing::{info, warn};
 
+use crate::monitor::MonitorService;
 use crate::secrets::SecretStore;
+use crate::ssh::{
+    import_ssh_config, open_system_ssh_terminal, HostKeyConfirmFn, HostKeyPromptInfo,
+    SshSessionPool,
+};
 use crate::tunnel::TunnelManager;
 
 const MAX_DIAGNOSTIC_LOGS: usize = 200;
 const MAX_RETAINED_SNAPSHOTS: usize = 5;
+const HOST_KEY_PROMPT_TIMEOUT_SECS: u64 = 60;
+
+struct PendingPromptEntry {
+    prompt: PendingPrompt,
+    responder: oneshot::Sender<bool>,
+}
 
 /// Unified business facade shared by the daemon IPC server, CLI, and built-in Ops Agent.
 pub struct CoreFacade {
     paths: AppPaths,
+    ipc_auth_token: String,
     config: RwLock<AppConfig>,
+    ssh_pool: Arc<SshSessionPool>,
     tunnels: TunnelManager,
-    secrets: SecretStore,
+    monitor: MonitorService,
+    secrets: Arc<SecretStore>,
     monitor_view_active: AtomicBool,
+    pending_prompts: Arc<RwLock<HashMap<String, PendingPromptEntry>>>,
     recent_logs: RwLock<VecDeque<DiagnosticLogEntry>>,
     events_tx: broadcast::Sender<IpcEvent>,
     started_at: DateTime<Utc>,
@@ -37,14 +53,85 @@ impl CoreFacade {
     pub fn new(paths: AppPaths) -> Result<Arc<Self>> {
         paths.ensure_dirs()?;
         let config = Self::load_or_init_config(&paths)?;
+        let ipc_auth_token = Self::generate_and_write_ipc_token(&paths)?;
         let (events_tx, _) = broadcast::channel(256);
+        let pending_prompts: Arc<RwLock<HashMap<String, PendingPromptEntry>>> =
+            Arc::new(RwLock::new(HashMap::new()));
+
+        let prompt_counter = Arc::new(AtomicU64::new(1));
+        let confirm_prompts = pending_prompts.clone();
+        let confirm_events_tx = events_tx.clone();
+        let confirm_host_key: HostKeyConfirmFn = Arc::new(move |info: HostKeyPromptInfo| {
+            let prompts = confirm_prompts.clone();
+            let ev_tx = confirm_events_tx.clone();
+            let counter = prompt_counter.clone();
+            Box::pin(async move {
+                let id = format!(
+                    "hostkey-{}-{}",
+                    info.profile_id,
+                    counter.fetch_add(1, Ordering::Relaxed)
+                );
+                let (tx, rx) = oneshot::channel();
+                let prompt = PendingPrompt {
+                    id: id.clone(),
+                    created_at: Utc::now(),
+                    detail: PromptKind::HostKeyVerify {
+                        profile_id: info.profile_id,
+                        host: info.host.clone(),
+                        port: info.port,
+                        algorithm: info.algorithm,
+                        fingerprint_sha256: info.fingerprint_sha256,
+                        fingerprint_changed: info.fingerprint_changed,
+                    },
+                };
+                prompts.write().await.insert(
+                    id.clone(),
+                    PendingPromptEntry {
+                        prompt: prompt.clone(),
+                        responder: tx,
+                    },
+                );
+                let _ = ev_tx.send(IpcEvent::PromptAdded(prompt));
+                let _ = ev_tx.send(IpcEvent::Alert {
+                    title: if info.fingerprint_changed {
+                        "SSH Host Key Changed".to_string()
+                    } else {
+                        "SSH Host Key Verification Required".to_string()
+                    },
+                    body: format!(
+                        "Open DevTunnelManager to verify fingerprint for {}:{}",
+                        info.host, info.port
+                    ),
+                });
+
+                match tokio::time::timeout(Duration::from_secs(HOST_KEY_PROMPT_TIMEOUT_SECS), rx)
+                    .await
+                {
+                    Ok(Ok(approved)) => approved,
+                    _ => {
+                        prompts.write().await.remove(&id);
+                        let _ = ev_tx.send(IpcEvent::PromptResolved { prompt_id: id });
+                        false
+                    }
+                }
+            })
+        });
+
+        let ssh_pool = Arc::new(SshSessionPool::new(
+            paths.known_hosts_file.clone(),
+            confirm_host_key,
+        ));
 
         Ok(Arc::new(Self {
             paths,
+            ipc_auth_token,
             config: RwLock::new(config),
+            ssh_pool,
             tunnels: TunnelManager::new(),
-            secrets: SecretStore::new(),
+            monitor: MonitorService::new(),
+            secrets: Arc::new(SecretStore::new()),
             monitor_view_active: AtomicBool::new(false),
+            pending_prompts,
             recent_logs: RwLock::new(VecDeque::with_capacity(MAX_DIAGNOSTIC_LOGS)),
             events_tx,
             started_at: Utc::now(),
@@ -55,20 +142,49 @@ impl CoreFacade {
         if paths.config_file.exists() {
             let content = std::fs::read_to_string(&paths.config_file)?;
             let cfg: AppConfig = toml::from_str(&content)?;
+            if let Err(msg) = cfg.validate_jump_hosts() {
+                warn!(error = %msg, "Invalid ProxyJump configuration detected on startup");
+            }
             Ok(cfg)
         } else {
             let cfg = AppConfig::default();
-            let serialized = toml::to_string_pretty(&cfg)?;
-            std::fs::write(&paths.config_file, serialized)?;
+            Self::write_config_atomic(&paths.config_file, &cfg)?;
             info!(path = %paths.config_file.display(), "Initialized default config.toml");
             Ok(cfg)
         }
     }
 
-    async fn save_config(&self, cfg: &AppConfig) -> Result<()> {
+    fn write_config_atomic(config_path: &std::path::Path, cfg: &AppConfig) -> Result<()> {
         let serialized = toml::to_string_pretty(cfg)?;
-        std::fs::write(&self.paths.config_file, serialized)?;
+        let tmp_path = config_path.with_extension("toml.tmp");
+        std::fs::write(&tmp_path, serialized)?;
+        std::fs::rename(&tmp_path, config_path)?;
         Ok(())
+    }
+
+    fn generate_and_write_ipc_token(paths: &AppPaths) -> Result<String> {
+        let mut raw = [0u8; 32];
+        getrandom::getrandom(&mut raw)
+            .map_err(|err| anyhow::anyhow!("Failed to generate IPC auth token: {err}"))?;
+        let token: String = raw.iter().map(|b| format!("{b:02x}")).collect();
+
+        let tmp_path = paths.ipc_token_file.with_extension("token.tmp");
+        std::fs::write(&tmp_path, &token)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp_path, &paths.ipc_token_file)?;
+        Ok(token)
+    }
+
+    pub fn verify_ipc_token(&self, candidate: &str) -> bool {
+        constant_time_eq(self.ipc_auth_token.as_bytes(), candidate.as_bytes())
+    }
+
+    async fn save_config(&self, cfg: &AppConfig) -> Result<()> {
+        Self::write_config_atomic(&self.paths.config_file, cfg)
     }
 
     fn compute_snapshot_stats(&self) -> LocalSnapshotStats {
@@ -93,6 +209,82 @@ impl CoreFacade {
 
     pub fn is_monitor_view_active(&self) -> bool {
         self.monitor_view_active.load(Ordering::Relaxed)
+    }
+
+    pub fn ssh_pool(&self) -> &Arc<SshSessionPool> {
+        &self.ssh_pool
+    }
+
+    /// Spawns the background lightweight resource & container monitor loop.
+    /// Per-container `docker stats` is only collected when `is_monitor_view_active()` is true.
+    pub fn spawn_monitor_loop(
+        self: &Arc<Self>,
+        shutdown: tokio_util::sync::CancellationToken,
+    ) -> tokio::task::JoinHandle<()> {
+        let facade = self.clone();
+        tokio::spawn(async move {
+            loop {
+                let (profiles, alerts) = {
+                    let cfg = facade.config.read().await;
+                    (cfg.profiles.clone(), cfg.alerts.clone())
+                };
+                let interval_secs = alerts.monitor_interval_secs.max(3);
+                let include_stats = facade.is_monitor_view_active();
+
+                for profile in &profiles {
+                    if shutdown.is_cancelled() {
+                        return;
+                    }
+                    let _ = facade
+                        .monitor
+                        .collect_server_metrics(
+                            profile,
+                            &profiles,
+                            &facade.ssh_pool,
+                            &facade.secrets,
+                            &alerts,
+                            &facade.events_tx,
+                        )
+                        .await;
+                    let _ = facade
+                        .monitor
+                        .collect_containers(
+                            profile,
+                            &profiles,
+                            &facade.ssh_pool,
+                            &facade.secrets,
+                            include_stats,
+                            &alerts,
+                            &facade.events_tx,
+                        )
+                        .await;
+                }
+
+                tokio::select! {
+                    _ = shutdown.cancelled() => break,
+                    _ = tokio::time::sleep(Duration::from_secs(interval_secs)) => {}
+                }
+            }
+        })
+    }
+
+    /// Enqueues an interactive prompt (host key verification or L3 approval) that survives GUI restarts.
+    pub async fn enqueue_prompt(&self, id: String, detail: PromptKind) -> oneshot::Receiver<bool> {
+        let (tx, rx) = oneshot::channel();
+        let prompt = PendingPrompt {
+            id: id.clone(),
+            created_at: Utc::now(),
+            detail,
+        };
+        self.pending_prompts.write().await.insert(
+            id,
+            PendingPromptEntry {
+                prompt: prompt.clone(),
+                responder: tx,
+            },
+        );
+        let _ = self.events_tx.send(IpcEvent::PromptAdded(prompt));
+        rx
     }
 
     pub async fn push_diagnostic(
@@ -125,7 +317,7 @@ impl CoreFacade {
         &self.paths
     }
 
-    pub fn secrets(&self) -> &SecretStore {
+    pub fn secrets(&self) -> &Arc<SecretStore> {
         &self.secrets
     }
 
@@ -133,12 +325,20 @@ impl CoreFacade {
         let config = self.config.read().await.clone();
         let tunnels = self.tunnels.list_statuses().await;
         let recent_logs = self.recent_logs.read().await.iter().cloned().collect();
+        let pending_prompts = self
+            .pending_prompts
+            .read()
+            .await
+            .values()
+            .map(|e| e.prompt.clone())
+            .collect();
         FullSnapshot {
             config,
             tunnels,
-            metrics: Vec::new(),
-            containers: Vec::new(),
+            metrics: self.monitor.snapshot_metrics().await,
+            containers: self.monitor.snapshot_containers().await,
             snapshot_stats: self.compute_snapshot_stats(),
+            pending_prompts,
             recent_logs,
             daemon_started_at: Some(self.started_at),
         }
@@ -147,8 +347,15 @@ impl CoreFacade {
     pub async fn handle_request(&self, req: IpcRequest) -> IpcResponse {
         match req {
             IpcRequest::Hello {
-                protocol_version, ..
+                protocol_version,
+                auth_token,
+                ..
             } => {
+                if !self.verify_ipc_token(&auth_token) {
+                    return IpcResponse::Error {
+                        message: "IPC authentication failed: invalid local token".to_string(),
+                    };
+                }
                 if protocol_version != IPC_PROTOCOL_VERSION {
                     return IpcResponse::Error {
                         message: format!(
@@ -163,86 +370,226 @@ impl CoreFacade {
             }
             IpcRequest::Ping => IpcResponse::Pong,
             IpcRequest::GetSnapshot => IpcResponse::Snapshot(self.snapshot().await),
+            IpcRequest::ResolvePrompt {
+                prompt_id,
+                approved,
+            } => {
+                let entry = self.pending_prompts.write().await.remove(&prompt_id);
+                if let Some(entry) = entry {
+                    let _ = entry.responder.send(approved);
+                    let _ = self
+                        .events_tx
+                        .send(IpcEvent::PromptResolved { prompt_id });
+                    IpcResponse::Ok
+                } else {
+                    IpcResponse::Error {
+                        message: format!("Pending prompt not found: {prompt_id}"),
+                    }
+                }
+            }
             IpcRequest::StartTunnel {
                 profile_id,
                 tunnel_id,
             } => {
-                let cfg = self.config.read().await;
-                let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id) else {
-                    return IpcResponse::Error {
-                        message: format!("Profile not found: {profile_id}"),
+                let (profile, all_profiles, rule) = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
                     };
-                };
-                let Some(rule) = profile.tunnels.iter().find(|t| t.id == tunnel_id) else {
-                    return IpcResponse::Error {
-                        message: format!("Tunnel rule not found: {tunnel_id}"),
+                    let Some(rule) = profile.tunnels.iter().find(|t| t.id == tunnel_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Tunnel rule not found: {tunnel_id}"),
+                        };
                     };
+                    (profile, cfg.profiles.clone(), rule)
                 };
 
-                if let Some(conflict) = self.tunnels.check_port_conflict(rule.local_port) {
-                    self.push_diagnostic(
-                        DiagnosticLevel::Warn,
-                        "tunnel",
-                        format!(
-                            "Port {} is already occupied by {} (PID {})",
-                            conflict.port, conflict.process_name, conflict.pid
-                        ),
-                    )
-                    .await;
-                    return IpcResponse::PortConflict(conflict);
+                if matches!(
+                    rule.mode,
+                    dtm_common::config::ForwardMode::Local
+                        | dtm_common::config::ForwardMode::DynamicSocks5
+                ) {
+                    if let Some(conflict) = self.tunnels.check_port_conflict(rule.local_port) {
+                        self.push_diagnostic(
+                            DiagnosticLevel::Warn,
+                            "tunnel",
+                            format!(
+                                "Port {} is already occupied by {} (PID {})",
+                                conflict.port, conflict.process_name, conflict.pid
+                            ),
+                        )
+                        .await;
+                        return IpcResponse::PortConflict(conflict);
+                    }
                 }
 
-                warn!(
-                    profile_id = %profile_id,
-                    tunnel_id = %tunnel_id,
-                    "SSH tunnel forwarding backend is not yet connected"
-                );
-                IpcResponse::Ok
+                match self
+                    .tunnels
+                    .start_tunnel(
+                        profile,
+                        all_profiles,
+                        rule,
+                        self.ssh_pool.clone(),
+                        self.secrets.clone(),
+                        self.events_tx.clone(),
+                    )
+                    .await
+                {
+                    Ok(()) => {
+                        self.push_diagnostic(
+                            DiagnosticLevel::Info,
+                            "tunnel",
+                            format!("Started tunnel '{tunnel_id}' on profile '{profile_id}'"),
+                        )
+                        .await;
+                        IpcResponse::Ok
+                    }
+                    Err(err) => {
+                        let msg = format!("{err:#}");
+                        self.push_diagnostic(DiagnosticLevel::Error, "tunnel", &msg)
+                            .await;
+                        IpcResponse::Error { message: msg }
+                    }
+                }
             }
             IpcRequest::StopTunnel {
                 profile_id,
                 tunnel_id,
             } => {
                 self.tunnels.stop_tunnel(&profile_id, &tunnel_id).await;
+                self.push_diagnostic(
+                    DiagnosticLevel::Info,
+                    "tunnel",
+                    format!("Stopped tunnel '{tunnel_id}' on profile '{profile_id}'"),
+                )
+                .await;
                 IpcResponse::Ok
             }
             IpcRequest::StopAllTunnels => {
                 self.tunnels.stop_all().await;
+                self.push_diagnostic(DiagnosticLevel::Info, "tunnel", "Stopped all active tunnels")
+                    .await;
                 IpcResponse::Ok
             }
             IpcRequest::TestConnection { profile_id } => {
+                let (profile, all_profiles) = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (profile, cfg.profiles.clone())
+                };
+
                 self.push_diagnostic(
                     DiagnosticLevel::Info,
                     "ssh",
-                    format!("Connection test requested for profile '{profile_id}'"),
+                    format!("Testing SSH connection to '{}'", profile.host),
                 )
                 .await;
-                IpcResponse::ConnectionTest(ConnectionTestResult {
-                    profile_id,
-                    ok: false,
-                    rtt_ms: None,
-                    message: "SSH session pool is not yet initialized".to_string(),
-                })
+
+                let res = self
+                    .ssh_pool
+                    .test_connection(&profile, &all_profiles, &self.secrets)
+                    .await;
+                self.push_diagnostic(
+                    if res.ok {
+                        DiagnosticLevel::Info
+                    } else {
+                        DiagnosticLevel::Error
+                    },
+                    "ssh",
+                    format!("Connection test [{}]: {}", profile_id, res.message),
+                )
+                .await;
+                IpcResponse::ConnectionTest(res)
             }
-            IpcRequest::RunPreflight { profile_id } => IpcResponse::Preflight(PreflightReport {
-                profile_id,
-                all_passed: false,
-                items: Vec::new(),
-                checked_at: Utc::now(),
-            }),
+            IpcRequest::RunPreflight { profile_id } => {
+                let (profile, all_profiles, alerts) = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (profile, cfg.profiles.clone(), cfg.alerts.clone())
+                };
+                let report = self
+                    .monitor
+                    .run_preflight(
+                        &profile,
+                        &all_profiles,
+                        &self.ssh_pool,
+                        &self.tunnels,
+                        &self.secrets,
+                        &alerts,
+                        &self.events_tx,
+                    )
+                    .await;
+                IpcResponse::Preflight(report)
+            }
             IpcRequest::SetMonitorViewActive { active } => {
                 self.monitor_view_active.store(active, Ordering::Relaxed);
                 IpcResponse::Ok
             }
             IpcRequest::QueryDockerDiskUsage { profile_id } => {
-                IpcResponse::DockerDisk(DockerDiskUsage {
-                    profile_id,
-                    ..Default::default()
-                })
+                let (profile, all_profiles) = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (profile, cfg.profiles.clone())
+                };
+                match self
+                    .monitor
+                    .query_docker_disk_usage(&profile, &all_profiles, &self.ssh_pool, &self.secrets)
+                    .await
+                {
+                    Ok(disk) => IpcResponse::DockerDisk(disk),
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
             }
             IpcRequest::PruneDockerSafe { profile_id } => {
-                warn!(profile_id = %profile_id, "Safe Docker prune handler is pending SSH exec integration");
-                IpcResponse::Ok
+                let (profile, all_profiles) = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (profile, cfg.profiles.clone())
+                };
+                match self
+                    .monitor
+                    .prune_docker_safe(&profile, &all_profiles, &self.ssh_pool, &self.secrets)
+                    .await
+                {
+                    Ok(_) => {
+                        self.push_diagnostic(
+                            DiagnosticLevel::Info,
+                            "docker",
+                            format!("Completed safe Docker prune on '{profile_id}'"),
+                        )
+                        .await;
+                        IpcResponse::Ok
+                    }
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
             }
             IpcRequest::SwitchEnvMode {
                 profile_id,
@@ -255,10 +602,27 @@ impl CoreFacade {
                 );
                 IpcResponse::Ok
             }
-            IpcRequest::ImportSshConfig { path } => {
-                warn!(?path, "SSH config import handler is pending implementation");
-                IpcResponse::ImportedProfiles { count: 0 }
-            }
+            IpcRequest::ImportSshConfig { path } => match import_ssh_config(path.as_deref()) {
+                Ok(imported) => {
+                    let mut cfg = self.config.write().await;
+                    let mut added = 0usize;
+                    for p in imported {
+                        if !cfg.profiles.iter().any(|existing| existing.id == p.id) {
+                            cfg.profiles.push(p);
+                            added += 1;
+                        }
+                    }
+                    if let Err(err) = self.save_config(&cfg).await {
+                        return IpcResponse::Error {
+                            message: format!("Failed to save imported SSH profiles: {err}"),
+                        };
+                    }
+                    IpcResponse::ImportedProfiles { count: added }
+                }
+                Err(err) => IpcResponse::Error {
+                    message: format!("{err:#}"),
+                },
+            },
             IpcRequest::ExportSanitizedConfig => {
                 let cfg = self.config.read().await;
                 match toml::to_string_pretty(&*cfg) {
@@ -271,6 +635,9 @@ impl CoreFacade {
             IpcRequest::ImportConfig { toml_content } => {
                 match toml::from_str::<AppConfig>(&toml_content) {
                     Ok(new_cfg) => {
+                        if let Err(msg) = new_cfg.validate_jump_hosts() {
+                            return IpcResponse::Error { message: msg };
+                        }
                         let count = new_cfg.profiles.len();
                         if let Err(err) = self.save_config(&new_cfg).await {
                             return IpcResponse::Error {
@@ -286,8 +653,18 @@ impl CoreFacade {
                 }
             }
             IpcRequest::OpenSystemTerminal { profile_id } => {
-                warn!(profile_id = %profile_id, "System terminal launcher is pending implementation");
-                IpcResponse::Ok
+                let cfg = self.config.read().await;
+                let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id) else {
+                    return IpcResponse::Error {
+                        message: format!("Profile not found: {profile_id}"),
+                    };
+                };
+                match open_system_ssh_terminal(profile) {
+                    Ok(()) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
             }
             IpcRequest::UpdateUiConfig { ui } => {
                 let mut cfg = self.config.write().await;
@@ -304,13 +681,77 @@ impl CoreFacade {
                 container_name,
                 op,
             } => {
-                warn!(
-                    profile_id = %profile_id,
-                    container = %container_name,
-                    ?op,
-                    "Docker container action is pending SSH exec integration"
-                );
-                IpcResponse::Ok
+                let (profile, all_profiles) = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (profile, cfg.profiles.clone())
+                };
+                match self
+                    .monitor
+                    .docker_action(
+                        &profile,
+                        &all_profiles,
+                        &self.ssh_pool,
+                        &self.secrets,
+                        &container_name,
+                        op,
+                    )
+                    .await
+                {
+                    Ok(_) => {
+                        self.push_diagnostic(
+                            DiagnosticLevel::Info,
+                            "docker",
+                            format!("Docker {op:?} succeeded for '{container_name}' on '{profile_id}'"),
+                        )
+                        .await;
+                        IpcResponse::Ok
+                    }
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::GetContainerLogs {
+                profile_id,
+                container_name,
+                tail,
+            } => {
+                let (profile, all_profiles) = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (profile, cfg.profiles.clone())
+                };
+                match self
+                    .monitor
+                    .container_logs(
+                        &profile,
+                        &all_profiles,
+                        &self.ssh_pool,
+                        &self.secrets,
+                        &container_name,
+                        tail,
+                    )
+                    .await
+                {
+                    Ok(logs) => IpcResponse::ContainerLogs {
+                        container_name,
+                        logs,
+                    },
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
             }
             IpcRequest::ShutdownDaemon => IpcResponse::Ok,
         }
@@ -318,6 +759,19 @@ impl CoreFacade {
 
     pub async fn shutdown(&self) {
         self.tunnels.stop_all().await;
+        self.ssh_pool.close_all().await;
+        let _ = std::fs::remove_file(&self.paths.ipc_token_file);
         info!("CoreFacade shut down cleanly");
     }
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }

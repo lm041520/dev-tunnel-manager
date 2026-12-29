@@ -40,6 +40,7 @@ fn main() -> Result<()> {
                 error!(error = %err, "IPC server terminated with error");
             }
         });
+        let monitor_task = facade.spawn_monitor_loop(shutdown_token.clone());
 
         info!("dtm-daemon started; press Ctrl+C to exit");
         tokio::select! {
@@ -53,6 +54,7 @@ fn main() -> Result<()> {
         }
 
         let _ = ipc_task.await;
+        let _ = monitor_task.await;
         facade.shutdown().await;
     });
 

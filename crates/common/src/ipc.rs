@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::UiConfig;
 use crate::models::{
     ConnectionTestResult, ContainerInfo, DiagnosticLogEntry, DockerDiskUsage, FullSnapshot,
-    PortConflict, PreflightReport, ServerMetrics, TunnelRuntimeStatus,
+    PendingPrompt, PortConflict, PreflightReport, ServerMetrics, TunnelRuntimeStatus,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,13 +24,19 @@ pub enum DockerOp {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum IpcRequest {
-    /// Initial handshake verifying protocol compatibility and declaring client role.
+    /// Initial handshake verifying protocol compatibility, local auth token, and client role.
     Hello {
         protocol_version: u32,
         client_kind: ClientKind,
+        auth_token: String,
     },
     Ping,
     GetSnapshot,
+    /// Resolves a pending host-key verification or L3 approval prompt.
+    ResolvePrompt {
+        prompt_id: String,
+        approved: bool,
+    },
     StartTunnel {
         profile_id: String,
         tunnel_id: String,
@@ -83,6 +89,11 @@ pub enum IpcRequest {
         container_name: String,
         op: DockerOp,
     },
+    GetContainerLogs {
+        profile_id: String,
+        container_name: String,
+        tail: u32,
+    },
     ShutdownDaemon,
 }
 
@@ -99,6 +110,10 @@ pub enum IpcResponse {
     ConnectionTest(ConnectionTestResult),
     Preflight(PreflightReport),
     DockerDisk(DockerDiskUsage),
+    ContainerLogs {
+        container_name: String,
+        logs: String,
+    },
     ExportedConfig { toml_content: String },
     ImportedProfiles { count: usize },
     PortConflict(PortConflict),
@@ -121,6 +136,10 @@ pub enum IpcEvent {
         idle_mins: u32,
     },
     DiagnosticLog(DiagnosticLogEntry),
+    PromptAdded(PendingPrompt),
+    PromptResolved {
+        prompt_id: String,
+    },
     /// Emitted when a slow subscriber lagged behind the broadcast buffer and must resync.
     ResyncRequired,
     Alert {

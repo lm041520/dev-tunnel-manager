@@ -1,6 +1,7 @@
 use anyhow::{bail, Context, Result};
 use dtm_common::codec::{read_frame, write_frame};
 use dtm_common::ipc::{ClientKind, IpcRequest, IpcResponse, WireMessage};
+use dtm_common::paths::AppPaths;
 use dtm_common::{IPC_PIPE_NAME, IPC_PROTOCOL_VERSION};
 use interprocess::local_socket::tokio::prelude::*;
 use interprocess::local_socket::{GenericNamespaced, ToNsName};
@@ -59,6 +60,17 @@ async fn main() -> Result<()> {
     let mut reader = &stream;
     let mut writer = &stream;
 
+    let paths = AppPaths::resolve();
+    let auth_token = std::fs::read_to_string(&paths.ipc_token_file)
+        .with_context(|| {
+            format!(
+                "Could not read daemon IPC token ({}). Is dtm-daemon running?",
+                paths.ipc_token_file.display()
+            )
+        })?
+        .trim()
+        .to_string();
+
     // 1. Handshake as a short-lived CLI client (does not subscribe to background events).
     write_frame(
         &mut writer,
@@ -67,6 +79,7 @@ async fn main() -> Result<()> {
             payload: IpcRequest::Hello {
                 protocol_version: IPC_PROTOCOL_VERSION,
                 client_kind: ClientKind::Cli,
+                auth_token,
             },
         },
     )

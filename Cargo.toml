@@ -38,6 +38,7 @@ interprocess = { version = "2.2", features = ["tokio"] }
 crossbeam-channel = "0.5"
 
 # System & Security
+getrandom = "0.2"
 keyring = "3.6"
 listeners = "0.6"
 single-instance = "0.3"

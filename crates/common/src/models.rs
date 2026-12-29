@@ -155,6 +155,32 @@ pub struct ConnectionTestResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PromptKind {
+    HostKeyVerify {
+        profile_id: String,
+        host: String,
+        port: u16,
+        algorithm: String,
+        fingerprint_sha256: String,
+        fingerprint_changed: bool,
+    },
+    L3Approval {
+        action: String,
+        target: String,
+        summary: String,
+    },
+}
+
+/// Interactive confirmation item persisted in daemon memory so ephemeral GUIs never miss prompts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingPrompt {
+    pub id: String,
+    pub created_at: DateTime<Utc>,
+    pub detail: PromptKind,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FullSnapshot {
     pub config: AppConfig,
@@ -162,6 +188,7 @@ pub struct FullSnapshot {
     pub metrics: Vec<ServerMetrics>,
     pub containers: Vec<ContainerInfo>,
     pub snapshot_stats: LocalSnapshotStats,
+    pub pending_prompts: Vec<PendingPrompt>,
     pub recent_logs: Vec<DiagnosticLogEntry>,
     pub daemon_started_at: Option<DateTime<Utc>>,
 }

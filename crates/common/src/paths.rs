@@ -8,6 +8,7 @@ use crate::APP_NAME;
 pub struct AppPaths {
     pub data_dir: PathBuf,
     pub config_file: PathBuf,
+    pub ipc_token_file: PathBuf,
     pub known_hosts_file: PathBuf,
     pub snapshots_dir: PathBuf,
     pub logs_dir: PathBuf,
@@ -23,6 +24,7 @@ impl AppPaths {
         let logs_dir = data_dir.join("logs");
         Self {
             config_file: data_dir.join("config.toml"),
+            ipc_token_file: data_dir.join("ipc.token"),
             known_hosts_file: data_dir.join("known_hosts"),
             snapshots_dir: data_dir.join("snapshots"),
             audit_log_file: logs_dir.join("audit.jsonl"),

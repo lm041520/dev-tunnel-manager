@@ -81,6 +81,9 @@ impl DtmGuiApp {
                             disk.profile_id, disk.images_size, disk.images_reclaimable
                         );
                     }
+                    IpcResponse::ContainerLogs { container_name, .. } => {
+                        self.status_message = format!("已拉取容器 {container_name} 最近日志");
+                    }
                     IpcResponse::ExportedConfig { .. } => {
                         self.status_message = "配置已导出（已脱敏）".to_string();
                     }
@@ -126,6 +129,14 @@ impl DtmGuiApp {
                     }
                     IpcEvent::DiagnosticLog(entry) => {
                         self.snapshot.recent_logs.push(entry);
+                    }
+                    IpcEvent::PromptAdded(prompt) => {
+                        self.snapshot.pending_prompts.push(prompt);
+                    }
+                    IpcEvent::PromptResolved { prompt_id } => {
+                        self.snapshot
+                            .pending_prompts
+                            .retain(|p| p.id != prompt_id);
                     }
                     IpcEvent::ResyncRequired => {
                         self.ipc.send(IpcRequest::GetSnapshot);
