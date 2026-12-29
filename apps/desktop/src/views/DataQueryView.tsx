@@ -32,6 +32,7 @@ import type {
 } from "../types";
 import { Modal } from "../components/Modal";
 import { SpringSegmented } from "../components/SpringSegmented";
+import { SqlHighlightEditor } from "../components/SqlHighlightEditor";
 import { toCsv } from "../lib/format";
 
 interface DataQueryViewProps {
@@ -376,17 +377,12 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
           <span className="font-mono text-[11px] text-[var(--text-muted)]">Ctrl + Enter</span>
         </div>
 
-        <textarea
+        <SqlHighlightEditor
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
-              executeWithParams();
-            }
-          }}
-          rows={5}
-          spellCheck={false}
-          className="w-full p-4 bg-transparent font-mono text-[13px] leading-relaxed text-[var(--text-primary)] outline-none resize-y select-text placeholder:text-[var(--text-muted)]"
+          onChange={setQuery}
+          dbKind={dbKind}
+          onExecute={executeWithParams}
+          placeholder="输入 SQL / Cypher / Redis 命令，支持 {{参数名}} 模板占位符..."
         />
 
         {detectedParams.length > 0 && (
@@ -427,46 +423,6 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
           </button>
         </div>
       </div>
-
-      {/* .env Cloud / Local Mode Bar */}
-      {profile?.env_file_path && (
-        <div className="nordic-card rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-[12px]">
-          <div className="flex items-center gap-2 min-w-0">
-            <span className="font-semibold">.env 联动</span>
-            <span className="font-mono text-[11px] text-[var(--text-muted)] truncate max-w-[260px]">
-              {profile.env_file_path}
-            </span>
-            {envReport && (
-              <span className="px-2 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--text-secondary)]">
-                {envReport.summary}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-1.5">
-            <button
-              onClick={() => onInspectEnv(profile.id)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
-            >
-              <FileSearch className="w-3.5 h-3.5" />
-              预检
-            </button>
-            <button
-              onClick={() => onSwitchEnv(profile.id, true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent)]/12 text-[var(--accent)] font-medium cursor-pointer"
-            >
-              <Cloud className="w-3.5 h-3.5" />
-              切云端底座
-            </button>
-            <button
-              onClick={() => onSwitchEnv(profile.id, false)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
-            >
-              <Laptop className="w-3.5 h-3.5" />
-              切本地 Docker
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Results Table */}
       {queryResult && (
@@ -546,12 +502,12 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
               执行成功，无返回行。
             </div>
           ) : (
-            <div className="overflow-auto max-h-[280px] rounded-xl border border-[var(--border)] select-text">
+            <div className="overflow-auto max-h-[300px] rounded-xl border border-[var(--border)] select-text bg-white dark:bg-[#12151e]">
               <table className="w-full text-left border-collapse font-mono text-[12px]">
-                <thead className="sticky top-0 bg-[var(--subtle)] border-b border-[var(--border)]">
+                <thead className="sticky top-0 z-10 bg-[#f3f4f6] dark:bg-[#1c212c] border-b border-[var(--border)] shadow-[0_1px_0_var(--border)]">
                   <tr>
                     {queryResult.columns.map((c, idx) => (
-                      <th key={idx} className="px-3 py-2 font-semibold text-[var(--text-primary)] whitespace-nowrap">
+                      <th key={idx} className="px-3 py-2 font-semibold text-[var(--text-primary)] whitespace-nowrap bg-[#f3f4f6] dark:bg-[#1c212c]">
                         {c}
                       </th>
                     ))}
@@ -610,6 +566,49 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
               </table>
             </div>
           )}
+        </div>
+      )}
+
+      {/* Compact .env Mode Bar (placed cleanly below results so editor -> results stay contiguous) */}
+      {profile?.env_file_path && (
+        <div className="nordic-card rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3 text-[12px]">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="font-medium text-[var(--text-secondary)] shrink-0">.env</span>
+            <span
+              title={profile.env_file_path}
+              className="font-mono text-[11px] text-[var(--text-muted)] truncate"
+            >
+              {profile.env_file_path}
+            </span>
+            {envReport && (
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/12 text-emerald-600 text-[11px] shrink-0">
+                {envReport.summary}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={() => onInspectEnv(profile.id)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+            >
+              <FileSearch className="w-3.5 h-3.5" />
+              预检
+            </button>
+            <button
+              onClick={() => onSwitchEnv(profile.id, true)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent)]/12 text-[var(--accent)] font-medium cursor-pointer"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              云端
+            </button>
+            <button
+              onClick={() => onSwitchEnv(profile.id, false)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+            >
+              <Laptop className="w-3.5 h-3.5" />
+              本地
+            </button>
+          </div>
         </div>
       )}
 

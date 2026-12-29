@@ -67,6 +67,11 @@ interface SortableDockerGroupProps {
   onAssignGroup: (profileId: string, containerName: string, groupName: string | null) => void;
 }
 
+function formatShortImage(image: string): string {
+  const parts = image.split("/");
+  return parts.length > 1 ? parts[parts.length - 1] : image;
+}
+
 const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
   groupName,
   items,
@@ -199,10 +204,10 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
                       }`}
                     />
                     <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-[13.5px] font-semibold">{c.name}</span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="text-[13.5px] font-semibold shrink-0">{c.name}</span>
                         <span
-                          className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+                          className={`text-[11px] px-2 py-0.5 rounded-full font-medium shrink-0 ${
                             running
                               ? "bg-emerald-500/12 text-emerald-600"
                               : "bg-[var(--subtle)] text-[var(--text-muted)]"
@@ -210,8 +215,11 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
                         >
                           ● {running ? "运行中" : "已停止"}
                         </span>
-                        <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
-                          {c.image}
+                        <span
+                          title={c.image}
+                          className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)] truncate max-w-[200px]"
+                        >
+                          {formatShortImage(c.image)}
                         </span>
                         {c.oom_killed && (
                           <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-600 font-medium">
