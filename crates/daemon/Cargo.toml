@@ -1,0 +1,23 @@
+[package]
+name = "dtm-daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dtm-daemon"
+path = "src/main.rs"
+
+[dependencies]
+dtm-common.workspace = true
+dtm-core.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+interprocess.workspace = true
+single-instance.workspace = true
+notify-rust.workspace = true
+tray-icon.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde_json.workspace = true
