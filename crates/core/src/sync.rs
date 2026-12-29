@@ -80,23 +80,8 @@ impl SyncService {
                             info.size_bytes = dir_size;
                             info.path = path.display().to_string();
                             items.push(info);
-                            continue;
                         }
                     }
-
-                    let id = path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("unknown")
-                        .to_string();
-                    items.push(LocalSnapshotInfo {
-                        id,
-                        profile_id: "unknown".to_string(),
-                        created_at: Utc::now(),
-                        size_bytes: dir_size,
-                        databases: Vec::new(),
-                        path: path.display().to_string(),
-                    });
                 }
             }
         }
@@ -404,29 +389,34 @@ impl SyncService {
                 }
             }
 
-            if opts.include_neo4j && !matches!(opts.direction, SyncDirection::BackupOnly) {
+            if opts.include_neo4j {
                 self.emit_progress(
                     &profile.id,
                     opts.direction,
                     SyncStage::PrepareTarget,
-                    0.82,
-                    "正在停止目标 Neo4j 容器以准备离线一致性同步...",
+                    0.78,
+                    "正在停止远端 Neo4j 容器以准备离线一致性导出...",
                     true,
                     events_tx,
                 )
                 .await;
 
                 match opts.direction {
-                    SyncDirection::Pull => {
-                        let _ = Command::new("docker")
-                            .args(["stop", &profile.sync.local_neo4j_container])
-                            .status()
-                            .await;
-                        stopped_local_neo4j = true;
+                    SyncDirection::Pull | SyncDirection::BackupOnly => {
+                        let remote_neo = safe_ident(&profile.sync.remote_neo4j_container)?;
+                        let neo_db = safe_ident(&profile.db.neo4j_database)?;
+
+                        if matches!(opts.direction, SyncDirection::Pull) {
+                            let _ = Command::new("docker")
+                                .args(["stop", "-t", "60", &profile.sync.local_neo4j_container])
+                                .status()
+                                .await;
+                            stopped_local_neo4j = true;
+                        }
 
                         let _ = exec_on_dedicated(
                             &dedicated_ssh,
-                            &format!("docker stop {}", safe_ident(&profile.sync.remote_neo4j_container)?),
+                            &format!("docker stop -t 60 {remote_neo}"),
                         )
                         .await;
                         stopped_remote_neo4j = true;
@@ -435,58 +425,120 @@ impl SyncService {
                         exec_on_dedicated(
                             &dedicated_ssh,
                             &format!(
-                                "mkdir -p {remote_dump_dir} && docker run --rm --volumes-from {} -v {remote_dump_dir}:/backup neo4j:5.26 neo4j-admin database dump neo4j --to-path=/backup",
-                                safe_ident(&profile.sync.remote_neo4j_container)?
+                                "set -e; mkdir -p {remote_dump_dir} && chmod 777 {remote_dump_dir}; \
+                                 IMG=$(docker inspect -f '{{{{.Config.Image}}}}' {remote_neo}); \
+                                 VOL=$(docker inspect -f '{{{{range .Mounts}}}}{{{{if eq .Destination \"/data\"}}}}{{{{.Name}}}}{{{{end}}}}{{{{end}}}}' {remote_neo}); \
+                                 SRC=$(docker inspect -f '{{{{range .Mounts}}}}{{{{if eq .Destination \"/data\"}}}}{{{{.Source}}}}{{{{end}}}}{{{{end}}}}' {remote_neo}); \
+                                 MOUNT_SRC=\"${{VOL:-$SRC}}\"; \
+                                 docker run --rm -v \"${{MOUNT_SRC}}:/data\" -v {remote_dump_dir}:/backup \"$IMG\" \
+                                   neo4j-admin database dump {neo_db} --to-path=/backup --overwrite-destination=true"
                             ),
                         )
                         .await?;
 
-                        let local_neo_dump = self.paths.snapshots_dir.join(format!("transfer_{run_id}_neo4j.dump"));
-                        stream_remote_exec_to_file(
-                            &dedicated_ssh,
-                            &format!("cat {remote_dump_dir}/neo4j.dump"),
-                            &local_neo_dump,
-                            cancel,
+                        self.emit_progress(
+                            &profile.id,
+                            opts.direction,
+                            SyncStage::Transfer,
+                            0.84,
+                            "正在通过专用 SSH 通道流式下载 Neo4j dump...",
+                            true,
+                            events_tx,
                         )
-                        .await?;
+                        .await;
 
-                        let parent_dir = local_neo_dump
-                            .parent()
-                            .unwrap_or_else(|| Path::new("."))
-                            .display()
-                            .to_string();
-                        let fname = local_neo_dump
-                            .file_name()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("neo4j.dump");
-                        let load_status = Command::new("docker")
-                            .args([
-                                "run",
-                                "--rm",
-                                "--volumes-from",
-                                &profile.sync.local_neo4j_container,
-                                "-v",
-                                &format!("{parent_dir}:/backup"),
-                                "neo4j:5.26",
-                                "neo4j-admin",
-                                "database",
-                                "load",
-                                "neo4j",
-                                &format!("--from-path=/backup/{fname}"),
-                                "--overwrite-destination=true",
-                            ])
-                            .status()
+                        if matches!(opts.direction, SyncDirection::BackupOnly) {
+                            std::fs::create_dir_all(&snap_dir)?;
+                            let archive_file = snap_dir.join(format!("{neo_db}.dump"));
+                            stream_remote_exec_to_file(
+                                &dedicated_ssh,
+                                &format!("cat {remote_dump_dir}/{neo_db}.dump"),
+                                &archive_file,
+                                cancel,
+                            )
+                            .await?;
+                            snap_dbs.push("neo4j".to_string());
+                            write_snapshot_manifest(
+                                &snap_dir,
+                                &format!("snap_{run_id}_{}", profile.id),
+                                &profile.id,
+                                &snap_dbs,
+                            )?;
+                            enforce_snapshot_retention(
+                                &self.paths.snapshots_dir,
+                                MAX_RETAINED_SNAPSHOTS,
+                            );
+                            completed_dbs.push("Neo4j (只读归档)");
+                        } else {
+                            let local_neo_dir = self
+                                .paths
+                                .snapshots_dir
+                                .join(format!("transfer_{run_id}_neo"));
+                            std::fs::create_dir_all(&local_neo_dir)?;
+                            let local_neo_dump = local_neo_dir.join(format!("{neo_db}.dump"));
+                            stream_remote_exec_to_file(
+                                &dedicated_ssh,
+                                &format!("cat {remote_dump_dir}/{neo_db}.dump"),
+                                &local_neo_dump,
+                                cancel,
+                            )
+                            .await?;
+
+                            self.emit_progress(
+                                &profile.id,
+                                opts.direction,
+                                SyncStage::Restore,
+                                0.90,
+                                "正在恢复 Neo4j 数据到本地 Docker 容器...",
+                                true,
+                                events_tx,
+                            )
                             .await;
-                        let _ = std::fs::remove_file(&local_neo_dump);
-                        if !matches!(load_status, Ok(s) if s.success()) {
-                            bail!("本地 Neo4j 恢复失败");
+
+                            let parent_dir = local_neo_dir.display().to_string();
+                            let local_img = Command::new("docker")
+                                .args([
+                                    "inspect",
+                                    "-f",
+                                    "{{.Config.Image}}",
+                                    &profile.sync.local_neo4j_container,
+                                ])
+                                .output()
+                                .await
+                                .ok()
+                                .and_then(|o| String::from_utf8(o.stdout).ok())
+                                .map(|s| s.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| "neo4j:5.26".to_string());
+
+                            let load_status = Command::new("docker")
+                                .args([
+                                    "run",
+                                    "--rm",
+                                    "--volumes-from",
+                                    &profile.sync.local_neo4j_container,
+                                    "-v",
+                                    &format!("{parent_dir}:/backup"),
+                                    &local_img,
+                                    "neo4j-admin",
+                                    "database",
+                                    "load",
+                                    neo_db,
+                                    "--from-path=/backup",
+                                    "--overwrite-destination=true",
+                                ])
+                                .status()
+                                .await;
+                            let _ = std::fs::remove_dir_all(&local_neo_dir);
+                            if !matches!(load_status, Ok(s) if s.success()) {
+                                bail!("本地 Neo4j 恢复失败");
+                            }
+                            completed_dbs.push("Neo4j");
                         }
-                        completed_dbs.push("Neo4j");
                     }
                     SyncDirection::Push => {
                         bail!("Neo4j Push 建议先在容器面板停止目标库并确保本地与云端 Neo4j 版本一致");
                     }
-                    SyncDirection::BackupOnly => {}
                 }
             }
 

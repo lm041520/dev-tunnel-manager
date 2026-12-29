@@ -180,7 +180,7 @@ export const SyncView: React.FC<SyncViewProps> = ({
               <div className="flex items-center justify-between text-[12.5px]">
                 <div className="flex items-center gap-2">
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 whitespace-nowrap ${
                       cloudProgress.message.includes("失败")
                         ? "bg-rose-500/15 text-rose-600"
                         : !cloudProgress.is_running
@@ -377,7 +377,13 @@ export const SyncView: React.FC<SyncViewProps> = ({
                   云端底座 · {profile.name}
                 </div>
                 <div className="font-mono text-[12.5px] font-semibold truncate mt-0.5">
-                  {profile.sync.remote_pg_container}
+                  {[
+                    pg ? profile.sync.remote_pg_container : null,
+                    neo4j ? profile.sync.remote_neo4j_container : null,
+                    redis ? "redis" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ") || "未选择数据库"}
                 </div>
               </div>
             </div>
@@ -433,7 +439,13 @@ export const SyncView: React.FC<SyncViewProps> = ({
                 <div className="font-mono text-[12.5px] font-semibold truncate mt-0.5">
                   {direction === "backup_only"
                     ? "snapshots/"
-                    : profile.sync.local_pg_container}
+                    : [
+                        pg ? profile.sync.local_pg_container : null,
+                        neo4j ? profile.sync.local_neo4j_container : null,
+                        redis ? "redis" : null,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ") || "未选择数据库"}
                 </div>
               </div>
             </div>

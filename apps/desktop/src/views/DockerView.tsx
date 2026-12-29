@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   HardDrive,
   Sparkles,
@@ -54,6 +54,8 @@ export const DockerView: React.FC<DockerViewProps> = ({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [dragGroup, setDragGroup] = useState<string | null>(null);
   const [dragOverGroup, setDragOverGroup] = useState<string | null>(null);
+  const [dragCursor, setDragCursor] = useState<{ x: number; y: number } | null>(null);
+  const dragOverRef = useRef<string | null>(null);
 
   const storageKey = `dtm_docker_group_order_${profileId ?? "default"}`;
   const [groupOrder, setGroupOrder] = useState<string[]>(() => {
@@ -94,9 +96,12 @@ export const DockerView: React.FC<DockerViewProps> = ({
     });
   }, [containers, customGroups, groupOverrides, groupOrder]);
 
+  const groupsRef = useRef(groups);
+  groupsRef.current = groups;
+
   const reorderDockerGroups = (fromName: string, toName: string) => {
     if (fromName === toName) return;
-    const names = groups.map(([g]) => g);
+    const names = groupsRef.current.map(([g]) => g);
     const fromIdx = names.indexOf(fromName);
     const toIdx = names.indexOf(toName);
     if (fromIdx < 0 || toIdx < 0) return;
@@ -110,6 +115,37 @@ export const DockerView: React.FC<DockerViewProps> = ({
       // Ignore storage quota errors
     }
   };
+
+  useEffect(() => {
+    if (!dragGroup) return;
+    const onMove = (e: PointerEvent) => {
+      setDragCursor({ x: e.clientX, y: e.clientY });
+      const els = document.elementsFromPoint(e.clientX, e.clientY);
+      const hit = els
+        .map((el) =>
+          (el as HTMLElement).closest?.("[data-docker-group]")?.getAttribute("data-docker-group")
+        )
+        .find((v): v is string => Boolean(v));
+      const nextOver = hit && hit !== dragGroup ? hit : null;
+      dragOverRef.current = nextOver;
+      setDragOverGroup(nextOver);
+    };
+    const onUp = () => {
+      if (dragOverRef.current && dragOverRef.current !== dragGroup) {
+        reorderDockerGroups(dragGroup, dragOverRef.current);
+      }
+      dragOverRef.current = null;
+      setDragGroup(null);
+      setDragOverGroup(null);
+      setDragCursor(null);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [dragGroup, storageKey]);
 
   const allGroupNames = useMemo(() => groups.map(([g]) => g), [groups]);
 
@@ -200,43 +236,24 @@ export const DockerView: React.FC<DockerViewProps> = ({
             return (
               <div
                 key={groupName}
-                draggable
-                onDragStart={(e) => {
-                  setDragGroup(groupName);
-                  e.dataTransfer.effectAllowed = "move";
-                  e.dataTransfer.setData("text/plain", groupName);
-                }}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  if (dragGroup && dragGroup !== groupName) {
-                    setDragOverGroup(groupName);
-                  }
-                }}
-                onDragLeave={() => {
-                  if (dragOverGroup === groupName) setDragOverGroup(null);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (dragGroup) reorderDockerGroups(dragGroup, groupName);
-                  setDragGroup(null);
-                  setDragOverGroup(null);
-                }}
-                onDragEnd={() => {
-                  setDragGroup(null);
-                  setDragOverGroup(null);
-                }}
+                data-docker-group={groupName}
                 className={`liquid-glass rounded-2xl overflow-hidden transition-all ${
                   dragOverGroup === groupName
                     ? "ring-2 ring-[var(--accent)] scale-[1.005]"
                     : ""
-                } ${dragGroup === groupName ? "opacity-60" : ""}`}
+                } ${dragGroup === groupName ? "opacity-55" : ""}`}
               >
                 {/* Project Group Header */}
-                <div className="px-4 py-2.5 bg-[var(--subtle)] border-b border-[var(--border)] flex items-center justify-between gap-2">
+                <div className="px-4 py-2.5 bg-[var(--subtle)] border-b border-[var(--border)] flex items-center justify-between gap-2 select-none">
                   <div className="flex items-center gap-1.5">
                     <span
-                      title="拖动调整分组顺序"
-                      className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5"
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        setDragGroup(groupName);
+                        setDragCursor({ x: e.clientX, y: e.clientY });
+                      }}
+                      title="按住拖动调整分组顺序"
+                      className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1 -ml-1 rounded hover:bg-[var(--hover)]"
                     >
                       <GripVertical className="w-3.5 h-3.5" />
                     </span>
@@ -418,6 +435,17 @@ export const DockerView: React.FC<DockerViewProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Floating Drag Ghost Badge */}
+      {dragGroup && dragCursor && (
+        <div
+          style={{ left: dragCursor.x + 14, top: dragCursor.y + 12 }}
+          className="fixed z-50 pointer-events-none px-3 py-1.5 rounded-xl bg-[var(--primary-bg)] text-[var(--primary-fg)] text-[12px] font-medium shadow-xl flex items-center gap-1.5"
+        >
+          <GripVertical className="w-3.5 h-3.5 opacity-80" />
+          移动分组：{dragGroup}
         </div>
       )}
 

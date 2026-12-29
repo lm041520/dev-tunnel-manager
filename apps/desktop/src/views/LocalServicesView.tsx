@@ -90,21 +90,31 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
   const [autoScroll, setAutoScroll] = useState(true);
   const logEndRef = useRef<HTMLDivElement>(null);
 
-  // Drag-and-drop state for groups and cards (supports intra-group & cross-group moves)
-  const [dragKind, setDragKind] = useState<"group" | "card" | null>(null);
-  const [dragId, setDragId] = useState<string | null>(null);
+  // Pointer-based drag-and-drop state (100% reliable inside Tauri WebView2)
+  const [dragState, setDragState] = useState<{
+    kind: "group" | "card";
+    id: string;
+    label: string;
+    x: number;
+    y: number;
+  } | null>(null);
   const [dragOverKey, setDragOverKey] = useState<string | null>(null);
+  const dragOverRef = useRef<string | null>(null);
+  const servicesRef = useRef(services);
+  servicesRef.current = services;
+  const groupedRef = useRef<[string, LocalServiceConfig[]][]>([]);
 
   const reorderGroups = (fromGroup: string, toGroup: string) => {
     if (fromGroup === toGroup) return;
-    const names = grouped.map(([g]) => g);
+    const curGrouped = groupedRef.current;
+    const names = curGrouped.map(([g]) => g);
     const fi = names.indexOf(fromGroup);
     const ti = names.indexOf(toGroup);
     if (fi < 0 || ti < 0) return;
     const nextNames = [...names];
     const [moved] = nextNames.splice(fi, 1);
     nextNames.splice(ti, 0, moved);
-    const byGroup = new Map(grouped);
+    const byGroup = new Map(curGrouped);
     const flattened: LocalServiceConfig[] = [];
     for (const g of nextNames) {
       flattened.push(...(byGroup.get(g) ?? []));
@@ -114,13 +124,13 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
 
   const reorderCard = (fromServiceId: string, toServiceId: string) => {
     if (fromServiceId === toServiceId) return;
-    const target = services.find((s) => s.id === toServiceId);
+    const cur = servicesRef.current;
+    const target = cur.find((s) => s.id === toServiceId);
     if (!target) return;
-    const next = [...services];
+    const next = [...cur];
     const fromIdx = next.findIndex((s) => s.id === fromServiceId);
     if (fromIdx < 0) return;
     const [moved] = next.splice(fromIdx, 1);
-    // If dragged onto a card in another group, adopt that group's name automatically
     const updatedMoved: LocalServiceConfig = {
       ...moved,
       group: target.group,
@@ -131,7 +141,8 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
   };
 
   const moveCardToGroup = (fromServiceId: string, targetGroup: string) => {
-    const next = [...services];
+    const cur = servicesRef.current;
+    const next = [...cur];
     const fromIdx = next.findIndex((s) => s.id === fromServiceId);
     if (fromIdx < 0) return;
     if ((next[fromIdx].group || "默认分组") === targetGroup) return;
@@ -139,6 +150,63 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
     next.push({ ...moved, group: targetGroup });
     onReorderServices(next);
   };
+
+  useEffect(() => {
+    if (!dragState) return;
+    const { kind, id } = dragState;
+    const onMove = (e: PointerEvent) => {
+      setDragState((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
+      const els = document.elementsFromPoint(e.clientX, e.clientY);
+      let nextKey: string | null = null;
+      if (kind === "group") {
+        const hitGroup = els
+          .map((el) =>
+            (el as HTMLElement).closest?.("[data-local-group]")?.getAttribute("data-local-group")
+          )
+          .find((v): v is string => Boolean(v));
+        if (hitGroup && hitGroup !== id) nextKey = `group:${hitGroup}`;
+      } else {
+        const hitCard = els
+          .map((el) =>
+            (el as HTMLElement).closest?.("[data-local-card]")?.getAttribute("data-local-card")
+          )
+          .find((v): v is string => Boolean(v));
+        if (hitCard && hitCard !== id) {
+          nextKey = `card:${hitCard}`;
+        } else {
+          const hitGroup = els
+            .map((el) =>
+              (el as HTMLElement).closest?.("[data-local-group]")?.getAttribute("data-local-group")
+            )
+            .find((v): v is string => Boolean(v));
+          if (hitGroup) nextKey = `group-drop:${hitGroup}`;
+        }
+      }
+      dragOverRef.current = nextKey;
+      setDragOverKey(nextKey);
+    };
+    const onUp = () => {
+      const targetKey = dragOverRef.current;
+      if (targetKey) {
+        if (kind === "group" && targetKey.startsWith("group:")) {
+          reorderGroups(id, targetKey.slice("group:".length));
+        } else if (kind === "card" && targetKey.startsWith("card:")) {
+          reorderCard(id, targetKey.slice("card:".length));
+        } else if (kind === "card" && targetKey.startsWith("group-drop:")) {
+          moveCardToGroup(id, targetKey.slice("group-drop:".length));
+        }
+      }
+      dragOverRef.current = null;
+      setDragState(null);
+      setDragOverKey(null);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+  }, [dragState?.kind, dragState?.id]);
 
   const runtimeMap = useMemo(() => {
     const m = new Map<string, LocalServiceRuntimeStatus>();
@@ -156,6 +224,7 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
     }
     return Array.from(map.entries());
   }, [services]);
+  groupedRef.current = grouped;
 
   const runningCount = useMemo(
     () =>
@@ -282,59 +351,33 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
             return (
               <div
                 key={groupName}
-                onDragOver={(e) => {
-                  e.preventDefault();
-                  if (dragKind === "group" && dragId && dragId !== groupName) {
-                    setDragOverKey(`group:${groupName}`);
-                  } else if (dragKind === "card" && dragId) {
-                    setDragOverKey(`group-drop:${groupName}`);
-                  }
-                }}
-                onDragLeave={() => {
-                  if (
-                    dragOverKey === `group:${groupName}` ||
-                    dragOverKey === `group-drop:${groupName}`
-                  ) {
-                    setDragOverKey(null);
-                  }
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (dragKind === "group" && dragId) {
-                    reorderGroups(dragId, groupName);
-                  } else if (dragKind === "card" && dragId) {
-                    moveCardToGroup(dragId, groupName);
-                  }
-                  setDragKind(null);
-                  setDragId(null);
-                  setDragOverKey(null);
-                }}
+                data-local-group={groupName}
                 className={`space-y-2.5 rounded-2xl p-2 -mx-2 transition-all ${
                   dragOverKey === `group:${groupName}` ||
                   dragOverKey === `group-drop:${groupName}`
                     ? "ring-2 ring-[var(--accent)]/60 bg-[var(--accent)]/[0.03]"
                     : ""
-                } ${dragKind === "group" && dragId === groupName ? "opacity-55" : ""}`}
+                } ${
+                  dragState?.kind === "group" && dragState.id === groupName
+                    ? "opacity-55"
+                    : ""
+                }`}
               >
-                <div
-                  draggable
-                  onDragStart={(e) => {
-                    setDragKind("group");
-                    setDragId(groupName);
-                    e.dataTransfer.effectAllowed = "move";
-                    e.dataTransfer.setData("text/plain", `group:${groupName}`);
-                  }}
-                  onDragEnd={() => {
-                    setDragKind(null);
-                    setDragId(null);
-                    setDragOverKey(null);
-                  }}
-                  className="flex items-center justify-between px-1"
-                >
+                <div className="flex items-center justify-between px-1 select-none">
                   <div className="flex items-center gap-1.5">
                     <span
-                      title="拖动调整小组顺序"
-                      className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5"
+                      onPointerDown={(e) => {
+                        e.preventDefault();
+                        setDragState({
+                          kind: "group",
+                          id: groupName,
+                          label: `小组：${groupName}`,
+                          x: e.clientX,
+                          y: e.clientY,
+                        });
+                      }}
+                      title="按住拖动调整小组顺序"
+                      className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1 -ml-1 rounded hover:bg-[var(--hover)]"
                     >
                       <GripVertical className="w-3.5 h-3.5" />
                     </span>
@@ -403,44 +446,16 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                     return (
                       <div
                         key={svc.id}
-                        draggable
-                        onDragStart={(e) => {
-                          e.stopPropagation();
-                          setDragKind("card");
-                          setDragId(svc.id);
-                          e.dataTransfer.effectAllowed = "move";
-                          e.dataTransfer.setData("text/plain", `card:${svc.id}`);
-                        }}
-                        onDragOver={(e) => {
-                          if (dragKind === "card" && dragId && dragId !== svc.id) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setDragOverKey(`card:${svc.id}`);
-                          }
-                        }}
-                        onDragLeave={() => {
-                          if (dragOverKey === `card:${svc.id}`) setDragOverKey(null);
-                        }}
-                        onDrop={(e) => {
-                          if (dragKind === "card" && dragId) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            reorderCard(dragId, svc.id);
-                            setDragKind(null);
-                            setDragId(null);
-                            setDragOverKey(null);
-                          }
-                        }}
-                        onDragEnd={() => {
-                          setDragKind(null);
-                          setDragId(null);
-                          setDragOverKey(null);
-                        }}
+                        data-local-card={svc.id}
                         className={`rounded-2xl transition-all ${
                           dragOverKey === `card:${svc.id}`
                             ? "ring-2 ring-[var(--accent)] scale-[1.01]"
                             : ""
-                        } ${dragKind === "card" && dragId === svc.id ? "opacity-55" : ""}`}
+                        } ${
+                          dragState?.kind === "card" && dragState.id === svc.id
+                            ? "opacity-55"
+                            : ""
+                        }`}
                       >
                       <SpotlightCard
                         hoverLift
@@ -452,11 +467,22 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                         className="p-4 group flex flex-col justify-between gap-3 h-full"
                       >
                         <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center justify-between gap-2 select-none">
                             <div className="flex items-center gap-1.5 min-w-0">
                               <span
-                                title="拖动调整卡片顺序或跨组移动"
-                                className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
+                                onPointerDown={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  setDragState({
+                                    kind: "card",
+                                    id: svc.id,
+                                    label: svc.name,
+                                    x: e.clientX,
+                                    y: e.clientY,
+                                  });
+                                }}
+                                title="按住拖动调整卡片顺序或跨组移动"
+                                className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1 -ml-1 rounded hover:bg-[var(--hover)] shrink-0"
                               >
                                 <GripVertical className="w-3.5 h-3.5" />
                               </span>
@@ -556,6 +582,17 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {/* Floating Drag Ghost Badge */}
+      {dragState && (
+        <div
+          style={{ left: dragState.x + 14, top: dragState.y + 12 }}
+          className="fixed z-50 pointer-events-none px-3 py-1.5 rounded-xl bg-[var(--primary-bg)] text-[var(--primary-fg)] text-[12px] font-medium shadow-xl flex items-center gap-1.5"
+        >
+          <GripVertical className="w-3.5 h-3.5 opacity-80" />
+          正在移动：{dragState.label}
         </div>
       )}
 

@@ -136,7 +136,7 @@ impl CloudCheckpointManager {
                 profile,
                 all_profiles,
                 secrets,
-                &format!("mkdir -p \"{remote_dir}\""),
+                &format!("mkdir -p \"{remote_dir}\" && chmod 777 \"{remote_dir}\""),
             )
             .await?;
         if mkdir_out.exit_code != Some(0) {
