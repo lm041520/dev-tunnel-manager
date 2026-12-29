@@ -14,7 +14,31 @@ import {
   Search,
   Eraser,
   Cpu,
+  GripVertical,
 } from "lucide-react";
+
+const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
+function stripAnsi(s: string): string {
+  return s.replace(ANSI_RE, "");
+}
+
+function classifyLogColor(line: string): string {
+  if (line.startsWith("[DTM]")) return "text-[var(--accent)] font-medium";
+  // Match explicit log severity first so logger names like "uvicorn.error" with INFO aren't painted red.
+  if (/\bINFO\b/.test(line) && !/\b(ERROR|CRITICAL|FATAL|TRACEBACK)\b/i.test(line)) {
+    return "text-[var(--text-secondary)]";
+  }
+  if (/\bWARN(ING)?\b/i.test(line)) {
+    return "text-amber-600 dark:text-amber-400";
+  }
+  if (
+    /\b(ERROR|CRITICAL|FATAL|EXCEPTION|TRACEBACK)\b/i.test(line) &&
+    !/uvicorn\.error\s+(Started|Waiting|Application|Uvicorn running)/i.test(line)
+  ) {
+    return "text-rose-600 dark:text-rose-400";
+  }
+  return "text-[var(--text-secondary)]";
+}
 import type { LocalServiceConfig, LocalServiceRuntimeStatus } from "../types";
 import { SpotlightCard } from "../components/SpotlightCard";
 import { Modal } from "../components/Modal";
@@ -32,6 +56,7 @@ interface LocalServicesViewProps {
   onStopAll: () => void;
   onUpsertService: (service: LocalServiceConfig) => void;
   onDeleteService: (id: string) => void;
+  onReorderServices: (services: LocalServiceConfig[]) => void;
   onFetchLogs: (id: string) => void;
   onClearLogs: (id: string) => void;
 }
@@ -48,6 +73,7 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
   onStopAll,
   onUpsertService,
   onDeleteService,
+  onReorderServices,
   onFetchLogs,
   onClearLogs,
 }) => {
@@ -63,6 +89,56 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
   const [logFilter, setLogFilter] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
   const logEndRef = useRef<HTMLDivElement>(null);
+
+  // Drag-and-drop state for groups and cards (supports intra-group & cross-group moves)
+  const [dragKind, setDragKind] = useState<"group" | "card" | null>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragOverKey, setDragOverKey] = useState<string | null>(null);
+
+  const reorderGroups = (fromGroup: string, toGroup: string) => {
+    if (fromGroup === toGroup) return;
+    const names = grouped.map(([g]) => g);
+    const fi = names.indexOf(fromGroup);
+    const ti = names.indexOf(toGroup);
+    if (fi < 0 || ti < 0) return;
+    const nextNames = [...names];
+    const [moved] = nextNames.splice(fi, 1);
+    nextNames.splice(ti, 0, moved);
+    const byGroup = new Map(grouped);
+    const flattened: LocalServiceConfig[] = [];
+    for (const g of nextNames) {
+      flattened.push(...(byGroup.get(g) ?? []));
+    }
+    onReorderServices(flattened);
+  };
+
+  const reorderCard = (fromServiceId: string, toServiceId: string) => {
+    if (fromServiceId === toServiceId) return;
+    const target = services.find((s) => s.id === toServiceId);
+    if (!target) return;
+    const next = [...services];
+    const fromIdx = next.findIndex((s) => s.id === fromServiceId);
+    if (fromIdx < 0) return;
+    const [moved] = next.splice(fromIdx, 1);
+    // If dragged onto a card in another group, adopt that group's name automatically
+    const updatedMoved: LocalServiceConfig = {
+      ...moved,
+      group: target.group,
+    };
+    const toIdx = next.findIndex((s) => s.id === toServiceId);
+    next.splice(toIdx, 0, updatedMoved);
+    onReorderServices(next);
+  };
+
+  const moveCardToGroup = (fromServiceId: string, targetGroup: string) => {
+    const next = [...services];
+    const fromIdx = next.findIndex((s) => s.id === fromServiceId);
+    if (fromIdx < 0) return;
+    if ((next[fromIdx].group || "默认分组") === targetGroup) return;
+    const [moved] = next.splice(fromIdx, 1);
+    next.push({ ...moved, group: targetGroup });
+    onReorderServices(next);
+  };
 
   const runtimeMap = useMemo(() => {
     const m = new Map<string, LocalServiceRuntimeStatus>();
@@ -204,9 +280,64 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
             }).length;
 
             return (
-              <div key={groupName} className="space-y-2.5">
-                <div className="flex items-center justify-between px-1">
-                  <div className="flex items-center gap-2">
+              <div
+                key={groupName}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dragKind === "group" && dragId && dragId !== groupName) {
+                    setDragOverKey(`group:${groupName}`);
+                  } else if (dragKind === "card" && dragId) {
+                    setDragOverKey(`group-drop:${groupName}`);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (
+                    dragOverKey === `group:${groupName}` ||
+                    dragOverKey === `group-drop:${groupName}`
+                  ) {
+                    setDragOverKey(null);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragKind === "group" && dragId) {
+                    reorderGroups(dragId, groupName);
+                  } else if (dragKind === "card" && dragId) {
+                    moveCardToGroup(dragId, groupName);
+                  }
+                  setDragKind(null);
+                  setDragId(null);
+                  setDragOverKey(null);
+                }}
+                className={`space-y-2.5 rounded-2xl p-2 -mx-2 transition-all ${
+                  dragOverKey === `group:${groupName}` ||
+                  dragOverKey === `group-drop:${groupName}`
+                    ? "ring-2 ring-[var(--accent)]/60 bg-[var(--accent)]/[0.03]"
+                    : ""
+                } ${dragKind === "group" && dragId === groupName ? "opacity-55" : ""}`}
+              >
+                <div
+                  draggable
+                  onDragStart={(e) => {
+                    setDragKind("group");
+                    setDragId(groupName);
+                    e.dataTransfer.effectAllowed = "move";
+                    e.dataTransfer.setData("text/plain", `group:${groupName}`);
+                  }}
+                  onDragEnd={() => {
+                    setDragKind(null);
+                    setDragId(null);
+                    setDragOverKey(null);
+                  }}
+                  className="flex items-center justify-between px-1"
+                >
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      title="拖动调整小组顺序"
+                      className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5"
+                    >
+                      <GripVertical className="w-3.5 h-3.5" />
+                    </span>
                     <span className="text-[13.5px] font-semibold">{groupName}</span>
                     <span className="font-mono text-[11px] text-[var(--text-muted)]">
                       {groupRunning}/{items.length}
@@ -270,19 +401,65 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                     }
 
                     return (
-                      <SpotlightCard
+                      <div
                         key={svc.id}
+                        draggable
+                        onDragStart={(e) => {
+                          e.stopPropagation();
+                          setDragKind("card");
+                          setDragId(svc.id);
+                          e.dataTransfer.effectAllowed = "move";
+                          e.dataTransfer.setData("text/plain", `card:${svc.id}`);
+                        }}
+                        onDragOver={(e) => {
+                          if (dragKind === "card" && dragId && dragId !== svc.id) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setDragOverKey(`card:${svc.id}`);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverKey === `card:${svc.id}`) setDragOverKey(null);
+                        }}
+                        onDrop={(e) => {
+                          if (dragKind === "card" && dragId) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            reorderCard(dragId, svc.id);
+                            setDragKind(null);
+                            setDragId(null);
+                            setDragOverKey(null);
+                          }
+                        }}
+                        onDragEnd={() => {
+                          setDragKind(null);
+                          setDragId(null);
+                          setDragOverKey(null);
+                        }}
+                        className={`rounded-2xl transition-all ${
+                          dragOverKey === `card:${svc.id}`
+                            ? "ring-2 ring-[var(--accent)] scale-[1.01]"
+                            : ""
+                        } ${dragKind === "card" && dragId === svc.id ? "opacity-55" : ""}`}
+                      >
+                      <SpotlightCard
                         hoverLift
                         spotlightColor={
                           isRunning
                             ? "rgba(16, 185, 129, 0.13)"
                             : "rgba(79, 108, 245, 0.09)"
                         }
-                        className="p-4 group flex flex-col justify-between gap-3"
+                        className="p-4 group flex flex-col justify-between gap-3 h-full"
                       >
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
-                            <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                title="拖动调整卡片顺序或跨组移动"
+                                className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
+                              >
+                                <GripVertical className="w-3.5 h-3.5" />
+                              </span>
                               <span className="text-[14px] font-semibold truncate">
                                 {svc.name}
                               </span>
@@ -372,6 +549,7 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                           </div>
                         </div>
                       </SpotlightCard>
+                      </div>
                     );
                   })}
                 </div>
@@ -397,9 +575,9 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
               animate={{ x: 0 }}
               exit={{ x: "100%" }}
               transition={{ type: "spring", stiffness: 360, damping: 34 }}
-              className="fixed top-0 right-0 bottom-0 w-[600px] max-w-[92vw] bg-[var(--card)] border-l border-[var(--border-strong)] shadow-2xl z-50 flex flex-col"
+              className="fixed top-0 right-0 bottom-0 w-[620px] max-w-[92vw] bg-white dark:bg-[#14171f] border-l border-[var(--border-strong)] shadow-2xl z-50 flex flex-col"
             >
-              <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2">
+              <div className="px-4 py-3 border-b border-[var(--border)] bg-white dark:bg-[#14171f] flex items-center justify-between gap-2">
                 <div className="min-w-0">
                   <div className="text-[14px] font-semibold truncate">
                     {activeLogService.name} · 实时日志
@@ -425,14 +603,14 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                 </div>
               </div>
 
-              <div className="px-4 py-2 border-b border-[var(--border)] bg-[var(--subtle)] flex items-center justify-between gap-3 text-[12px]">
+              <div className="px-4 py-2 border-b border-[var(--border)] bg-zinc-50 dark:bg-[#1a1e28] flex items-center justify-between gap-3 text-[12px]">
                 <div className="relative flex-1">
                   <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-muted)]" />
                   <input
                     value={logFilter}
                     onChange={(e) => setLogFilter(e.target.value)}
                     placeholder="过滤关键词（如 ERROR / 404 / Traceback）"
-                    className="w-full pl-8 pr-3 py-1 rounded-lg bg-[var(--card)] border border-[var(--border)] text-[12px] outline-none"
+                    className="w-full pl-8 pr-3 py-1 rounded-lg bg-white dark:bg-[#11141c] border border-[var(--border)] text-[12px] outline-none"
                   />
                 </div>
                 <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)] cursor-pointer shrink-0">
@@ -445,24 +623,15 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                 </label>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-3.5 font-mono text-[11.5px] leading-relaxed select-text bg-[var(--bg)]">
+              <div className="flex-1 overflow-y-auto p-4 font-mono text-[12px] leading-relaxed select-text bg-[#f8fafc] dark:bg-[#0e1117]">
                 {activeLines.length === 0 ? (
                   <div className="py-12 text-center text-[var(--text-muted)]">
                     暂无输出日志（启动服务后 stdout / stderr 会实时流式显示）
                   </div>
                 ) : (
-                  activeLines.map((line, i) => {
-                    const lower = line.toLowerCase();
-                    const color =
-                      lower.includes("error") ||
-                      lower.includes("traceback") ||
-                      lower.includes("exception")
-                        ? "text-rose-500"
-                        : lower.includes("warn")
-                          ? "text-amber-500"
-                          : line.startsWith("[DTM]")
-                            ? "text-[var(--accent)] font-medium"
-                            : "text-[var(--text-secondary)]";
+                  activeLines.map((rawLine, i) => {
+                    const line = stripAnsi(rawLine);
+                    const color = classifyLogColor(line);
                     return (
                       <div key={i} className={`${color} whitespace-pre-wrap break-all`}>
                         {line}

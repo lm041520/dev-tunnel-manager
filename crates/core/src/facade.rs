@@ -824,6 +824,23 @@ impl CoreFacade {
                 }
                 IpcResponse::Ok
             }
+            IpcRequest::ReorderLocalServices { services } => {
+                for svc in &services {
+                    if let Err(err) = validate_local_service(svc) {
+                        return IpcResponse::Error {
+                            message: format!("{err:#}"),
+                        };
+                    }
+                }
+                let mut cfg = self.config.write().await;
+                cfg.local_services = services;
+                if let Err(err) = Self::write_config_atomic(&self.paths.config_file, &cfg) {
+                    return IpcResponse::Error {
+                        message: format!("保存排序失败: {err:#}"),
+                    };
+                }
+                IpcResponse::Ok
+            }
             IpcRequest::StartLocalService { service_id } => {
                 let svc = {
                     let cfg = self.config.read().await;

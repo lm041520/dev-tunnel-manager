@@ -101,9 +101,11 @@ impl LocalRunnerManager {
         for (k, v) in &cfg.env {
             cmd.env(k, v);
         }
-        // Force UTF-8 output for Python/Node tools on Windows.
+        // Force UTF-8 output and disable ANSI terminal color codes for clean log viewing.
         cmd.env("PYTHONUTF8", "1");
         cmd.env("PYTHONIOENCODING", "utf-8");
+        cmd.env("NO_COLOR", "1");
+        cmd.env("FORCE_COLOR", "0");
         cmd.stdin(Stdio::null());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
@@ -381,7 +383,7 @@ fn spawn_log_reader<R>(
     tokio::spawn(async move {
         let mut lines = reader.lines();
         while let Ok(Some(line)) = lines.next_line().await {
-            let trimmed = line.trim_end_matches('\r').to_string();
+            let trimmed = strip_ansi_codes(line.trim_end_matches('\r'));
             {
                 let mut l = logs.write().await;
                 push_log_line(&mut l, trimmed.clone());
@@ -431,6 +433,47 @@ async fn terminate_process_tree(pid: u32) {
     }
 }
 
+/// Strips ANSI terminal escape sequences (CSI / OSC) so CLI logs render cleanly in plain text.
+pub fn strip_ansi_codes(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    chars.next();
+                    // CSI sequence: parameter bytes 0x30..=0x3F, intermediate 0x20..=0x2F, final 0x40..=0x7E
+                    for ch in chars.by_ref() {
+                        if ('@'..='~').contains(&ch) {
+                            break;
+                        }
+                    }
+                }
+                Some(']') => {
+                    chars.next();
+                    // OSC sequence terminated by BEL (\x07) or ST (\x1b\\)
+                    while let Some(ch) = chars.next() {
+                        if ch == '\x07' {
+                            break;
+                        }
+                        if ch == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some(_) => {
+                    chars.next();
+                }
+                None => {}
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 pub fn validate_local_service(cfg: &LocalServiceConfig) -> Result<()> {
     if cfg.id.trim().is_empty() {
         return Err(anyhow!("服务 ID 不能为空"));
@@ -477,5 +520,11 @@ mod tests {
         let statuses = mgr.snapshot_statuses().await;
         let st = statuses.iter().find(|s| s.id == "echo-test").unwrap();
         assert_eq!(st.state, LocalServiceState::Stopped);
+    }
+
+    #[test]
+    fn strip_ansi_removes_vite_color_codes() {
+        let raw = "\x1b[32m\x1b[1mROLLDOWN-VITE\x1b[22m v7.1.14\x1b[39m  \x1b[2mready in \x1b[0m\x1b[1m29844\x1b[22m ms";
+        assert_eq!(strip_ansi_codes(raw), "ROLLDOWN-VITE v7.1.14  ready in 29844 ms");
     }
 }

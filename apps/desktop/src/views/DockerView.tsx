@@ -13,6 +13,7 @@ import {
   FolderGit2,
   FolderPlus,
   Trash2,
+  GripVertical,
 } from "lucide-react";
 import type { ContainerInfo, DockerDiskUsage, DockerOp } from "../types";
 import { Modal } from "../components/Modal";
@@ -51,6 +52,18 @@ export const DockerView: React.FC<DockerViewProps> = ({
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
+  const [dragGroup, setDragGroup] = useState<string | null>(null);
+  const [dragOverGroup, setDragOverGroup] = useState<string | null>(null);
+
+  const storageKey = `dtm_docker_group_order_${profileId ?? "default"}`;
+  const [groupOrder, setGroupOrder] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      return raw ? JSON.parse(raw) : [];
+    } catch {
+      return [];
+    }
+  });
 
   const customGroupSet = useMemo(() => new Set(customGroups), [customGroups]);
 
@@ -66,8 +79,37 @@ export const DockerView: React.FC<DockerViewProps> = ({
       list.push(c);
       map.set(key, list);
     }
-    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
-  }, [containers, customGroups, groupOverrides]);
+    const orderIdx = new Map(groupOrder.map((g, i) => [g, i]));
+    return Array.from(map.entries()).sort((a, b) => {
+      const ia = orderIdx.get(a[0]);
+      const ib = orderIdx.get(b[0]);
+      if (ia !== undefined && ib !== undefined) return ia - ib;
+      if (ia !== undefined) return -1;
+      if (ib !== undefined) return 1;
+      // Default: groups with running containers appear first
+      const ra = a[1].filter((c) => c.state === "running").length;
+      const rb = b[1].filter((c) => c.state === "running").length;
+      if (ra !== rb) return rb - ra;
+      return a[0].localeCompare(b[0]);
+    });
+  }, [containers, customGroups, groupOverrides, groupOrder]);
+
+  const reorderDockerGroups = (fromName: string, toName: string) => {
+    if (fromName === toName) return;
+    const names = groups.map(([g]) => g);
+    const fromIdx = names.indexOf(fromName);
+    const toIdx = names.indexOf(toName);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const next = [...names];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    setGroupOrder(next);
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors
+    }
+  };
 
   const allGroupNames = useMemo(() => groups.map(([g]) => g), [groups]);
 
@@ -158,25 +200,62 @@ export const DockerView: React.FC<DockerViewProps> = ({
             return (
               <div
                 key={groupName}
-                className="liquid-glass rounded-2xl overflow-hidden"
+                draggable
+                onDragStart={(e) => {
+                  setDragGroup(groupName);
+                  e.dataTransfer.effectAllowed = "move";
+                  e.dataTransfer.setData("text/plain", groupName);
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  if (dragGroup && dragGroup !== groupName) {
+                    setDragOverGroup(groupName);
+                  }
+                }}
+                onDragLeave={() => {
+                  if (dragOverGroup === groupName) setDragOverGroup(null);
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (dragGroup) reorderDockerGroups(dragGroup, groupName);
+                  setDragGroup(null);
+                  setDragOverGroup(null);
+                }}
+                onDragEnd={() => {
+                  setDragGroup(null);
+                  setDragOverGroup(null);
+                }}
+                className={`liquid-glass rounded-2xl overflow-hidden transition-all ${
+                  dragOverGroup === groupName
+                    ? "ring-2 ring-[var(--accent)] scale-[1.005]"
+                    : ""
+                } ${dragGroup === groupName ? "opacity-60" : ""}`}
               >
                 {/* Project Group Header */}
                 <div className="px-4 py-2.5 bg-[var(--subtle)] border-b border-[var(--border)] flex items-center justify-between gap-2">
-                  <button
-                    onClick={() => toggleGroup(groupName)}
-                    className="flex items-center gap-2 text-[13px] font-semibold cursor-pointer"
-                  >
-                    {isCollapsed ? (
-                      <ChevronRight className="w-4 h-4 text-[var(--text-muted)]" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4 text-[var(--text-muted)]" />
-                    )}
-                    <FolderGit2 className="w-4 h-4 text-[var(--accent)]" />
-                    <span>{groupName}</span>
-                    <span className="font-mono text-[11px] font-medium px-2 py-0.5 rounded-full bg-[var(--card-solid)] text-[var(--text-secondary)] border border-[var(--border)]">
-                      {runningCount}/{items.length} 运行中
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      title="拖动调整分组顺序"
+                      className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] p-0.5"
+                    >
+                      <GripVertical className="w-3.5 h-3.5" />
                     </span>
-                  </button>
+                    <button
+                      onClick={() => toggleGroup(groupName)}
+                      className="flex items-center gap-2 text-[13px] font-semibold cursor-pointer"
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight className="w-4 h-4 text-[var(--text-muted)]" />
+                      ) : (
+                        <ChevronDown className="w-4 h-4 text-[var(--text-muted)]" />
+                      )}
+                      <FolderGit2 className="w-4 h-4 text-[var(--accent)]" />
+                      <span>{groupName}</span>
+                      <span className="font-mono text-[11px] font-medium px-2 py-0.5 rounded-full bg-[var(--card-solid)] text-[var(--text-secondary)] border border-[var(--border)]">
+                        {runningCount}/{items.length} 运行中
+                      </span>
+                    </button>
+                  </div>
 
                   {profileId && (
                     <div className="flex items-center gap-1.5 text-[11.5px]">

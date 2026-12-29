@@ -75,6 +75,9 @@ pub enum IpcRequest {
     DeleteLocalService {
         service_id: String,
     },
+    ReorderLocalServices {
+        services: Vec<LocalServiceConfig>,
+    },
     StartLocalService {
         service_id: String,
     },

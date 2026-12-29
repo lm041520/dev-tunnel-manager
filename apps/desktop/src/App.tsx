@@ -744,6 +744,14 @@ export const App: React.FC = () => {
                 );
                 fetchSnapshot();
               }}
+              onReorderServices={async (services) => {
+                // Optimistically reflect drag order immediately, then persist to config.toml
+                setSnapshot((prev) => ({
+                  ...prev,
+                  config: { ...prev.config, local_services: services },
+                }));
+                await callAction({ type: "reorder_local_services", services });
+              }}
               onFetchLogs={async (id) => {
                 const r = await callAction({
                   type: "get_local_service_logs",
@@ -921,6 +929,10 @@ export const App: React.FC = () => {
               }
               onSaveSnippet={async (snippet: QuerySnippet) => {
                 await callAction({ type: "upsert_snippet", snippet });
+                fetchSnapshot();
+              }}
+              onDeleteSnippet={async (snippetId: string) => {
+                await callAction({ type: "delete_snippet", snippet_id: snippetId });
                 fetchSnapshot();
               }}
               onToast={showToast}

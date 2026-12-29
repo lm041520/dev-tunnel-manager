@@ -19,6 +19,7 @@ import {
   Pin,
   PinOff,
   Variable,
+  X,
 } from "lucide-react";
 import type {
   DbKind,
@@ -57,6 +58,7 @@ interface DataQueryViewProps {
   onInspectEnv: (profileId: string) => void;
   onSwitchEnv: (profileId: string, toCloud: boolean) => void;
   onSaveSnippet: (snippet: QuerySnippet) => void;
+  onDeleteSnippet: (snippetId: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -83,12 +85,15 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
   onInspectEnv,
   onSwitchEnv,
   onSaveSnippet,
+  onDeleteSnippet,
   onToast,
 }) => {
   const [dbKind, setDbKind] = useState<DbKind>("postgres");
   const [query, setQuery] = useState(DEFAULT_QUERIES.postgres);
   const [readOnlyLock, setReadOnlyLock] = useState(true);
   const [showHistory, setShowHistory] = useState(false);
+  const [snippetModalOpen, setSnippetModalOpen] = useState(false);
+  const [snippetName, setSnippetName] = useState("");
 
   // Parameterized template values (auto-extracted from {{param}} tokens)
   const [paramValues, setParamValues] = useState<Record<string, string>>({
@@ -262,24 +267,33 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
           快捷收藏：
         </span>
         {filteredSnippets.map((s) => (
-          <button
+          <div
             key={s.id}
-            onClick={() => setQuery(s.query)}
-            className="liquid-glass px-3 py-1 rounded-full text-[var(--text-primary)] hover:border-[var(--border-strong)] transition cursor-pointer"
+            className="group/snip inline-flex items-center rounded-full liquid-glass hover:border-[var(--border-strong)] transition"
           >
-            {s.name}
-          </button>
+            <button
+              onClick={() => setQuery(s.query)}
+              className="pl-3 pr-2 py-1 text-[var(--text-primary)] cursor-pointer"
+            >
+              {s.name}
+            </button>
+            <button
+              onClick={() => {
+                onDeleteSnippet(s.id);
+                onToast(`已删除收藏「${s.name}」`);
+              }}
+              title="删除此收藏"
+              className="pr-2 pl-0.5 py-1 text-[var(--text-muted)] hover:text-rose-500 opacity-0 group-hover/snip:opacity-100 transition cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
         ))}
         <button
           onClick={() => {
             if (!query.trim()) return;
-            onSaveSnippet({
-              id: `snip-${Date.now()}`,
-              name: `${dbKind.toUpperCase()} 收藏 ${snippets.length + 1}`,
-              db_kind: dbKind,
-              query: query.trim(),
-            });
-            onToast("已收藏当前查询语句");
+            setSnippetName("");
+            setSnippetModalOpen(true);
           }}
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer font-medium"
         >
@@ -598,6 +612,64 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
           )}
         </div>
       )}
+
+      {/* Save Snippet Modal */}
+      <Modal
+        open={snippetModalOpen}
+        onClose={() => setSnippetModalOpen(false)}
+        title="保存快捷收藏"
+        subtitle="支持在语句中使用 {{参数名}} 占位符自动生成参数输入框"
+        widthClass="max-w-[420px]"
+      >
+        <div className="space-y-3 text-[12.5px]">
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">收藏名称</label>
+            <input
+              autoFocus
+              value={snippetName}
+              onChange={(e) => setSnippetName(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && snippetName.trim()) {
+                  onSaveSnippet({
+                    id: `snip-${Date.now()}`,
+                    name: snippetName.trim(),
+                    db_kind: dbKind,
+                    query: query.trim(),
+                  });
+                  setSnippetModalOpen(false);
+                  onToast("已收藏当前查询语句");
+                }
+              }}
+              placeholder="例如：查看最近 20 条记录"
+              className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--border)]">
+            <button
+              onClick={() => setSnippetModalOpen(false)}
+              className="px-3.5 py-1.5 rounded-lg nordic-subtle cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              disabled={!snippetName.trim()}
+              onClick={() => {
+                onSaveSnippet({
+                  id: `snip-${Date.now()}`,
+                  name: snippetName.trim(),
+                  db_kind: dbKind,
+                  query: query.trim(),
+                });
+                setSnippetModalOpen(false);
+                onToast("已收藏当前查询语句");
+              }}
+              className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium disabled:opacity-50 cursor-pointer"
+            >
+              保存收藏
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* DB / .env / External Client Settings Modal */}
       <Modal

@@ -80,7 +80,7 @@ export const SyncView: React.FC<SyncViewProps> = ({
   onDeleteCheckpoint,
   onToast,
 }) => {
-  const [subTab, setSubTab] = useState<"checkpoints" | "sync">("checkpoints");
+  const [subTab, setSubTab] = useState<"sync" | "checkpoints">("sync");
   const [direction, setDirection] = useState<SyncDirection>("pull");
   const [pg, setPg] = useState(true);
   const [neo4j, setNeo4j] = useState(false);
@@ -133,14 +133,14 @@ export const SyncView: React.FC<SyncViewProps> = ({
             onChange={setSubTab}
             options={[
               {
-                value: "checkpoints",
-                label: "云端实验快照",
-                icon: <BookmarkCheck className="w-3.5 h-3.5" />,
-              },
-              {
                 value: "sync",
                 label: "本地 / 云端同步",
                 icon: <ArrowDown className="w-3.5 h-3.5" />,
+              },
+              {
+                value: "checkpoints",
+                label: "云端实验快照",
+                icon: <BookmarkCheck className="w-3.5 h-3.5" />,
               },
             ]}
           />
@@ -179,8 +179,22 @@ export const SyncView: React.FC<SyncViewProps> = ({
             <SpotlightCard className="p-4 space-y-2">
               <div className="flex items-center justify-between text-[12.5px]">
                 <div className="flex items-center gap-2">
-                  <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--accent)]/15 text-[var(--accent)]">
-                    {cloudProgress.action === "restore" ? "回滚中" : "快照中"}
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${
+                      cloudProgress.message.includes("失败")
+                        ? "bg-rose-500/15 text-rose-600"
+                        : !cloudProgress.is_running
+                          ? "bg-emerald-500/15 text-emerald-600"
+                          : "bg-[var(--accent)]/15 text-[var(--accent)]"
+                    }`}
+                  >
+                    {cloudProgress.message.includes("失败")
+                      ? "失败"
+                      : !cloudProgress.is_running
+                        ? "已完成"
+                        : cloudProgress.action === "restore"
+                          ? "回滚中"
+                          : "快照中"}
                   </span>
                   <span className="font-semibold tabular-nums">
                     {Math.round(cloudProgress.percent)}%

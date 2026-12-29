@@ -76,7 +76,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           animate={{ x: 0, opacity: 1 }}
           exit={{ x: "100%", opacity: 0.6 }}
           transition={{ type: "spring", stiffness: 380, damping: 36 }}
-          className="fixed top-12 right-0 bottom-0 z-40 w-[640px] max-w-[76vw] bg-[#14161c]/96 backdrop-blur-2xl border-l border-white/10 shadow-2xl flex flex-col text-zinc-200"
+          className="fixed top-12 right-0 bottom-0 z-40 w-[640px] max-w-[76vw] bg-[#14161c] border-l border-white/10 shadow-2xl flex flex-col text-zinc-200"
         >
           {/* Drawer Header */}
           <div className="px-4 py-3 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
