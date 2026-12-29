@@ -1,6 +1,9 @@
 mod app;
 mod fonts;
+mod i18n;
 mod ipc_client;
+mod theme;
+mod widgets;
 
 use anyhow::Result;
 use dtm_common::APP_NAME;
@@ -15,8 +18,8 @@ fn main() -> Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1080.0, 680.0])
-            .with_min_inner_size([760.0, 480.0])
+            .with_inner_size([1120.0, 720.0])
+            .with_min_inner_size([820.0, 520.0])
             .with_title(APP_NAME),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
@@ -27,6 +30,8 @@ fn main() -> Result<()> {
         options,
         Box::new(|cc| {
             fonts::install_system_cjk_fonts(&cc.egui_ctx);
+            let initial_palette = theme::Palette::dark();
+            theme::apply_theme(&cc.egui_ctx, &initial_palette);
             Ok(Box::new(app::DtmGuiApp::new(cc.egui_ctx.clone())))
         }),
     )
