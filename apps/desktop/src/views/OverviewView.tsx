@@ -1,6 +1,5 @@
 import React, { useState } from "react";
 import { motion } from "motion/react";
-import NumberFlow from "@number-flow/react";
 import {
   ShieldCheck,
   Zap,
@@ -174,11 +173,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </span>
           </div>
           <div className="text-[28px] font-semibold tracking-tight mt-1 tabular-nums">
-            <NumberFlow
-              value={Number(cpu.toFixed(1))}
-              format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
-              suffix="%"
-            />
+            {cpu.toFixed(1)}%
           </div>
           <div className="mt-2">
             <Sparkline points={cpuPts} color="#4f6cf5" height={38} />
@@ -200,11 +195,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             className="text-[28px] font-semibold tracking-tight mt-1 tabular-nums"
             style={{ color: memColor }}
           >
-            <NumberFlow
-              value={Number(memPct.toFixed(1))}
-              format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
-              suffix="%"
-            />
+            {memPct.toFixed(1)}%
           </div>
           <div className="mt-2">
             <Sparkline points={memPts} color={memColor} height={38} />
@@ -227,11 +218,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 </span>
               </div>
               <div className="text-[28px] font-semibold tracking-tight mt-1 tabular-nums">
-                <NumberFlow
-                  value={Number(diskPct.toFixed(1))}
-                  format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
-                  suffix="%"
-                />
+                {diskPct.toFixed(1)}%
               </div>
             </div>
             <div className="space-y-2 mt-2">

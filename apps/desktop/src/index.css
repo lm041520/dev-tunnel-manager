@@ -27,28 +27,28 @@
   }
 
   .dark {
-    --canvas: #0d0d11;
-    --sidebar: rgba(20, 20, 26, 0.72);
-    --card: rgba(28, 28, 36, 0.72);
-    --card-solid: #1c1c24;
-    --subtle: rgba(255, 255, 255, 0.055);
-    --hover: rgba(255, 255, 255, 0.085);
-    --border: rgba(255, 255, 255, 0.085);
-    --border-strong: rgba(255, 255, 255, 0.16);
-    --specular: rgba(255, 255, 255, 0.14);
-    --text-primary: #f5f5f7;
-    --text-secondary: #a1a1aa;
-    --text-muted: #71717a;
-    --primary-bg: #f5f5f7;
-    --primary-fg: #141417;
-    --accent: #748dff;
+    --canvas: #111216;
+    --sidebar: rgba(21, 23, 29, 0.84);
+    --card: rgba(28, 31, 40, 0.78);
+    --card-solid: #1c1f28;
+    --subtle: rgba(255, 255, 255, 0.05);
+    --hover: rgba(255, 255, 255, 0.08);
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --specular: rgba(255, 255, 255, 0.12);
+    --text-primary: #eceef4;
+    --text-secondary: #9aa0ae;
+    --text-muted: #687082;
+    --primary-bg: #546bf6;
+    --primary-fg: #ffffff;
+    --accent: #738aff;
     --success: #34d399;
     --warning: #fbbf24;
     --danger: #fb7185;
     --glass-shadow:
-      0 1px 1px rgba(0, 0, 0, 0.25),
-      0 12px 32px -6px rgba(0, 0, 0, 0.45),
-      inset 0 1px 0 0 rgba(255, 255, 255, 0.12);
+      0 1px 1px rgba(0, 0, 0, 0.28),
+      0 10px 28px -6px rgba(0, 0, 0, 0.48),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.08);
   }
 
   html,
@@ -74,9 +74,9 @@
 
 .dark .ambient-canvas {
   background-image:
-    radial-gradient(640px circle at 14% 10%, rgba(99, 102, 241, 0.16), transparent 60%),
-    radial-gradient(520px circle at 88% 14%, rgba(16, 185, 129, 0.11), transparent 58%),
-    radial-gradient(560px circle at 75% 90%, rgba(139, 92, 246, 0.1), transparent 62%);
+    radial-gradient(640px circle at 16% 6%, rgba(84, 107, 246, 0.13), transparent 58%),
+    radial-gradient(500px circle at 88% 12%, rgba(16, 185, 129, 0.07), transparent 56%),
+    radial-gradient(560px circle at 76% 92%, rgba(99, 102, 241, 0.06), transparent 60%);
 }
 
 /* Liquid Glass optical surface (inspired by liquid-glass-react) */

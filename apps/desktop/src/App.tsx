@@ -41,6 +41,7 @@ import type {
 } from "./types";
 import { getDaemonStatus, ipcCall, onDaemonEvent, onDaemonStatus } from "./lib/ipc";
 import { Modal } from "./components/Modal";
+import { LogDrawer } from "./components/LogDrawer";
 import { OverviewView } from "./views/OverviewView";
 import { DockerView } from "./views/DockerView";
 import { DiagnosticsView } from "./views/DiagnosticsView";
@@ -88,7 +89,12 @@ export const App: React.FC = () => {
   const [queryLoading, setQueryLoading] = useState(false);
   const [envReport, setEnvReport] = useState<EnvInspectionReport | null>(null);
   const [preflightModal, setPreflightModal] = useState<PreflightReport | null>(null);
-  const [logsModal, setLogsModal] = useState<{ name: string; logs: string } | null>(null);
+  const [logsDrawer, setLogsDrawer] = useState<{
+    profileId: string;
+    name: string;
+    logs: string;
+    tail: number;
+  } | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
@@ -449,7 +455,7 @@ export const App: React.FC = () => {
               <div className="flex items-center justify-between text-[11.5px]">
                 <span className="text-[var(--text-secondary)] font-medium">云端底座内存</span>
                 <span
-                  className={`font-mono font-semibold ${
+                  className={`font-mono font-semibold tabular-nums ${
                     memPct >= 85
                       ? "text-rose-600"
                       : memPct >= 70
@@ -457,11 +463,7 @@ export const App: React.FC = () => {
                         : "text-emerald-600"
                   }`}
                 >
-                  <NumberFlow
-                    value={Number(memPct.toFixed(1))}
-                    format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
-                    suffix="%"
-                  />
+                  {memPct.toFixed(1)}%
                 </span>
               </div>
               <div className="h-1.5 rounded-full bg-[var(--subtle)] overflow-hidden">
@@ -612,14 +614,15 @@ export const App: React.FC = () => {
                 })
               }
               onViewLogs={async (pid, name) => {
+                const tail = logsDrawer?.tail ?? 120;
                 const r = await callAction({
                   type: "get_container_logs",
                   profile_id: pid,
                   container_name: name,
-                  tail: 120,
+                  tail,
                 });
                 if (r?.type === "container_logs") {
-                  setLogsModal({ name: r.container_name, logs: r.logs });
+                  setLogsDrawer({ profileId: pid, name: r.container_name, logs: r.logs, tail });
                 }
               }}
             />
@@ -903,17 +906,52 @@ export const App: React.FC = () => {
         </div>
       </Modal>
 
-      {/* Container Logs Modal */}
-      <Modal
-        open={!!logsModal}
-        onClose={() => setLogsModal(null)}
-        title={`容器日志 · ${logsModal?.name ?? ""}`}
-        widthClass="max-w-[740px]"
-      >
-        <pre className="nordic-subtle rounded-xl p-3.5 font-mono text-[11.5px] leading-relaxed text-[var(--text-secondary)] max-h-[420px] overflow-auto whitespace-pre-wrap select-text">
-          {logsModal?.logs || "（暂无日志输出）"}
-        </pre>
-      </Modal>
+      {/* Slide-over Container Log Drawer (non-blocking, with search/level filter/tail/restart) */}
+      <LogDrawer
+        open={!!logsDrawer}
+        containerName={logsDrawer?.name ?? ""}
+        logs={logsDrawer?.logs ?? ""}
+        tail={logsDrawer?.tail ?? 120}
+        onChangeTail={async (nextTail) => {
+          if (!logsDrawer) return;
+          const r = await callAction({
+            type: "get_container_logs",
+            profile_id: logsDrawer.profileId,
+            container_name: logsDrawer.name,
+            tail: nextTail,
+          });
+          if (r?.type === "container_logs") {
+            setLogsDrawer({ ...logsDrawer, logs: r.logs, tail: nextTail });
+          }
+        }}
+        onRefresh={async () => {
+          if (!logsDrawer) return;
+          const r = await callAction({
+            type: "get_container_logs",
+            profile_id: logsDrawer.profileId,
+            container_name: logsDrawer.name,
+            tail: logsDrawer.tail,
+          });
+          if (r?.type === "container_logs") {
+            setLogsDrawer({ ...logsDrawer, logs: r.logs });
+            showToast("日志已刷新");
+          }
+        }}
+        onRestart={async () => {
+          if (!logsDrawer) return;
+          await callAction(
+            {
+              type: "docker_action",
+              profile_id: logsDrawer.profileId,
+              container_name: logsDrawer.name,
+              op: "restart",
+            },
+            `已重启容器 ${logsDrawer.name}`
+          );
+        }}
+        onClose={() => setLogsDrawer(null)}
+        onToast={(m) => showToast(m)}
+      />
 
       {/* Add Server Profile Modal */}
       <Modal
