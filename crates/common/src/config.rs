@@ -352,13 +352,13 @@ fn default_local_pg_container() -> String {
     "postgres".to_string()
 }
 fn default_remote_pg_container() -> String {
-    "comet-postgres".to_string()
+    "app-postgres".to_string()
 }
 fn default_local_neo4j_container() -> String {
     "neo4j".to_string()
 }
 fn default_remote_neo4j_container() -> String {
-    "comet-neo4j".to_string()
+    "app-neo4j".to_string()
 }
 
 impl Default for SyncProfileConfig {

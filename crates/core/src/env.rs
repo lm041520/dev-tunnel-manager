@@ -474,8 +474,8 @@ mod tests {
     #[test]
     fn redact_connection_urls_safely() {
         assert_eq!(
-            redact_url_password("postgresql://admin:s3cr3t@127.0.0.1:5432/memorybear"),
-            "postgresql://admin:***@127.0.0.1:5432/memorybear"
+            redact_url_password("postgresql://admin:s3cr3t@127.0.0.1:5432/app_db"),
+            "postgresql://admin:***@127.0.0.1:5432/app_db"
         );
         assert_eq!(
             redact_url_password("redis://:my_redis_pw@127.0.0.1:6379/0"),

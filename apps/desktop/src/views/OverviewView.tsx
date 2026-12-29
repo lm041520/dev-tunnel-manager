@@ -591,7 +591,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <input
               value={linkedContainer}
               onChange={(e) => setLinkedContainer(e.target.value)}
-              placeholder="例如：comet-postgres"
+              placeholder="例如：app-postgres"
               className="w-full px-3 py-2 rounded-lg nordic-subtle font-mono outline-none"
             />
           </div>

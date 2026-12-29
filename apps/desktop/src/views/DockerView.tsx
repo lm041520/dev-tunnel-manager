@@ -542,7 +542,7 @@ export const DockerView: React.FC<DockerViewProps> = ({
                 setNewGroupOpen(false);
               }
             }}
-            placeholder="输入项目或分组名（如：记忆熊核心 / 监控组件）"
+            placeholder="输入项目或分组名（如：核心底座 / 监控组件）"
             className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
           />
           <div className="flex justify-end gap-2">

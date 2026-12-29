@@ -610,14 +610,14 @@ mod tests {
     fn parse_meta_stream_reads_multiple_entries() {
         let m1 = CloudCheckpointInfo {
             id: "ckpt_1".into(),
-            profile_id: "tencent-dev".into(),
+            profile_id: "dev-server".into(),
             name: "Baseline".into(),
             note: "Initial".into(),
             created_at: Utc::now(),
-            pg_container: Some("memorybear-postgres".into()),
-            pg_database: Some("redbear-mem-lm".into()),
+            pg_container: Some("app-postgres".into()),
+            pg_database: Some("app_db".into()),
             pg_size_bytes: 1024,
-            neo4j_container: Some("memorybear-neo4j".into()),
+            neo4j_container: Some("app-neo4j".into()),
             neo4j_size_bytes: 2048,
             total_bytes: 3072,
         };

@@ -1,8 +1,9 @@
 # DevTunnelManager Configuration Example
-# Copy to your platform config directory as `config.toml`:
-#   Windows: %APPDATA%\DevTunnelManager\config.toml
-#   macOS:   ~/Library/Application Support/io.dtm.DevTunnelManager/config.toml
-#   Linux:   ~/.config/devtunnelmanager/config.toml
+# Copy to your data directory as `config.toml`:
+#   Portable mode: ./data/config.toml
+#   Windows:       %APPDATA%\dtm\DevTunnelManager\config.toml
+#   macOS:         ~/Library/Application Support/io.dtm.DevTunnelManager/config.toml
+#   Linux:         ~/.config/devtunnelmanager/config.toml
 #
 # SECURITY NOTE:
 # Never store plaintext passwords, private key passphrases, or API keys in this file.
@@ -11,7 +12,7 @@
 
 [ui]
 # "system" | "dark" | "light"
-theme = "system"
+theme = "light"
 # "zh_cn" | "en_us"
 language = "zh_cn"
 # Launch `dtm-daemon` automatically on OS login
@@ -43,17 +44,33 @@ username = "ubuntu"
 #   { type = "private_key", path = "~/.ssh/id_ed25519", passphrase_secret_ref = "dev-key-pass" }
 #   { type = "password", password_secret_ref = "dev-ssh-pass" }
 [profiles.auth]
-type = "ssh_agent"
+type = "private_key"
+path = "~/.ssh/id_ed25519"
 
-# Non-secret `.env` overrides applied when switching to Cloud Base mode
 [profiles.env_cloud_overrides]
 DB_HOST = "127.0.0.1"
 DB_PORT = "5432"
 
-# Non-secret `.env` overrides applied when switching back to Local Docker mode
 [profiles.env_local_overrides]
 DB_HOST = "127.0.0.1"
 DB_PORT = "5432"
+
+[profiles.db]
+pg_user = "postgres"
+pg_database = "app_db"
+pg_local_port = 5432
+redis_local_port = 6379
+redis_db = 0
+neo4j_http_local_port = 7474
+neo4j_user = "neo4j"
+neo4j_database = "neo4j"
+
+[profiles.sync]
+local_pg_container = "local-postgres"
+remote_pg_container = "app-postgres"
+local_neo4j_container = "local-neo4j"
+remote_neo4j_container = "app-neo4j"
+daily_readonly_backup = false
 
 [[profiles.tunnels]]
 id = "pg-main"
@@ -66,8 +83,8 @@ local_host = "127.0.0.1"
 local_port = 5432
 remote_host = "127.0.0.1"
 remote_port = 5432
-auto_start = true
-linked_container = "postgres"
+auto_start = false
+linked_container = "app-postgres"
 auto_wake_container = true
 
 [[profiles.tunnels]]
@@ -79,8 +96,8 @@ local_host = "127.0.0.1"
 local_port = 6379
 remote_host = "127.0.0.1"
 remote_port = 6379
-auto_start = true
-linked_container = "redis"
+auto_start = false
+linked_container = "app-redis"
 auto_wake_container = true
 
 [[profiles.tunnels]]
@@ -93,7 +110,46 @@ local_port = 7687
 remote_host = "127.0.0.1"
 remote_port = 7687
 auto_start = false
-linked_container = "neo4j"
+linked_container = "app-neo4j"
 auto_wake_container = true
-# Remind to stop the remote container after 120 minutes of zero tunnel traffic
 idle_remind_mins = 120
+
+[[profiles.presets]]
+id = "core-dev"
+name = "Core Dev"
+description = "Start PG + Redis tunnels and wake their containers"
+tunnel_ids = ["pg-main", "redis-main"]
+
+[[profiles.presets]]
+id = "full-stack"
+name = "Full Stack"
+description = "Start PG + Redis + Neo4j tunnels"
+tunnel_ids = ["pg-main", "redis-main", "neo4j-bolt"]
+
+[[snippets]]
+id = "pg-tables"
+name = "List Tables"
+db_kind = "postgres"
+query = "SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY table_schema, table_name LIMIT 100;"
+
+[[snippets]]
+id = "neo4j-counts"
+name = "Node Counts by Label"
+db_kind = "neo4j"
+query = "MATCH (n) RETURN labels(n) AS label, count(n) AS total ORDER BY total DESC LIMIT {{limit}}"
+
+[agent]
+base_url = "https://api.openai.com/v1"
+model = "gpt-4o-mini"
+# API key is stored securely in OS keyring under this logical reference
+# api_key_secret_ref = "agent-llm-api-key"
+max_tool_steps = 6
+
+# Optional local development processes managed by `dtm-daemon`
+# [[local_services]]
+# id = "api-server"
+# name = "API Server"
+# group = "Backend"
+# command = "uv run uvicorn app.main:app --host 127.0.0.1 --port 8000"
+# cwd = "C:/Projects/my-app/api"
+# port = 8000

@@ -733,7 +733,7 @@ Build Cache\t2.577GB\t2.577GB
 
     #[test]
     fn reject_shell_injection_in_container_name() {
-        assert!(validate_container_name("comet-postgres").is_ok());
+        assert!(validate_container_name("app-postgres").is_ok());
         assert!(validate_container_name("pg; rm -rf /").is_err());
         assert!(validate_container_name("").is_err());
     }
