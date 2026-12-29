@@ -3,6 +3,7 @@ mod data_view;
 mod fonts;
 mod i18n;
 mod ipc_client;
+mod sync_view;
 mod theme;
 mod widgets;
 

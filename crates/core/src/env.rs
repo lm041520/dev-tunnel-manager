@@ -45,17 +45,17 @@ fn unquote_env_value(v: &str) -> String {
 /// Redacts embedded credentials in connection URLs (`scheme://user:SECRET@host:port/db`)
 /// before displaying `.env` diffs in GUI or logs.
 pub fn redact_url_password(val: &str) -> String {
-    let Some(scheme_Idx) = val.find("://") else {
+    let Some(scheme_idx) = val.find("://") else {
         return val.to_string();
     };
-    let after_scheme = &val[scheme_Idx + 3..];
+    let after_scheme = &val[scheme_idx + 3..];
     let Some(at_idx) = after_scheme.rfind('@') else {
         return val.to_string();
     };
     let userinfo = &after_scheme[..at_idx];
     let hostpart = &after_scheme[at_idx..];
     if let Some((user, _pass)) = userinfo.split_once(':') {
-        format!("{}://{user}:***{hostpart}", &val[..scheme_Idx])
+        format!("{}://{user}:***{hostpart}", &val[..scheme_idx])
     } else {
         val.to_string()
     }

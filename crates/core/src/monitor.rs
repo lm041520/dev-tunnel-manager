@@ -751,6 +751,7 @@ Build Cache\t2.577GB\t2.577GB
             env_cloud_overrides: HashMap::new(),
             env_local_overrides: HashMap::new(),
             db: Default::default(),
+            sync: Default::default(),
         };
 
         let metrics = monitor

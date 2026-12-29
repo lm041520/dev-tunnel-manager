@@ -262,6 +262,47 @@ impl Default for AlertConfig {
     }
 }
 
+/// Sync settings stored per profile (container names for container-native dump/restore).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncProfileConfig {
+    #[serde(default = "default_local_pg_container")]
+    pub local_pg_container: String,
+    #[serde(default = "default_remote_pg_container")]
+    pub remote_pg_container: String,
+    #[serde(default = "default_local_neo4j_container")]
+    pub local_neo4j_container: String,
+    #[serde(default = "default_remote_neo4j_container")]
+    pub remote_neo4j_container: String,
+    /// Optional daily read-only backup of remote data into local `snapshots/`.
+    #[serde(default)]
+    pub daily_readonly_backup: bool,
+}
+
+fn default_local_pg_container() -> String {
+    "postgres".to_string()
+}
+fn default_remote_pg_container() -> String {
+    "comet-postgres".to_string()
+}
+fn default_local_neo4j_container() -> String {
+    "neo4j".to_string()
+}
+fn default_remote_neo4j_container() -> String {
+    "comet-neo4j".to_string()
+}
+
+impl Default for SyncProfileConfig {
+    fn default() -> Self {
+        Self {
+            local_pg_container: default_local_pg_container(),
+            remote_pg_container: default_remote_pg_container(),
+            local_neo4j_container: default_local_neo4j_container(),
+            remote_neo4j_container: default_remote_neo4j_container(),
+            daily_readonly_backup: false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerProfile {
     pub id: String,
@@ -287,6 +328,9 @@ pub struct ServerProfile {
     /// Database connection metadata for lightweight queries (passwords stored in OS keyring).
     #[serde(default)]
     pub db: DbConnectionConfig,
+    /// Container mapping and backup preferences for Git-style data synchronization.
+    #[serde(default)]
+    pub sync: SyncProfileConfig,
 }
 
 fn default_ssh_port() -> u16 {

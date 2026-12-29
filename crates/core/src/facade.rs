@@ -8,8 +8,7 @@ use chrono::{DateTime, Utc};
 use dtm_common::config::{AppConfig, DbKind, ServiceKind};
 use dtm_common::ipc::{IpcEvent, IpcRequest, IpcResponse};
 use dtm_common::models::{
-    DiagnosticLevel, DiagnosticLogEntry, FullSnapshot, LocalSnapshotStats, PendingPrompt,
-    PromptKind,
+    DiagnosticLevel, DiagnosticLogEntry, FullSnapshot, PendingPrompt, PromptKind,
 };
 use dtm_common::paths::AppPaths;
 use dtm_common::IPC_PROTOCOL_VERSION;
@@ -24,10 +23,10 @@ use crate::ssh::{
     import_ssh_config, open_system_ssh_terminal, HostKeyConfirmFn, HostKeyPromptInfo,
     SshSessionPool,
 };
+use crate::sync::{SyncOptions, SyncService};
 use crate::tunnel::TunnelManager;
 
 const MAX_DIAGNOSTIC_LOGS: usize = 200;
-const MAX_RETAINED_SNAPSHOTS: usize = 5;
 const HOST_KEY_PROMPT_TIMEOUT_SECS: u64 = 60;
 
 struct PendingPromptEntry {
@@ -44,6 +43,7 @@ pub struct CoreFacade {
     tunnels: TunnelManager,
     monitor: MonitorService,
     db_service: DbQueryService,
+    sync: Arc<SyncService>,
     secrets: Arc<SecretStore>,
     monitor_view_active: AtomicBool,
     pending_prompts: Arc<RwLock<HashMap<String, PendingPromptEntry>>>,
@@ -124,6 +124,7 @@ impl CoreFacade {
             paths.known_hosts_file.clone(),
             confirm_host_key,
         ));
+        let sync = Arc::new(SyncService::new(paths.clone()));
 
         Ok(Arc::new(Self {
             paths,
@@ -133,6 +134,7 @@ impl CoreFacade {
             tunnels: TunnelManager::new(),
             monitor: MonitorService::new(),
             db_service: DbQueryService::new(),
+            sync,
             secrets: Arc::new(SecretStore::new()),
             monitor_view_active: AtomicBool::new(false),
             pending_prompts,
@@ -189,26 +191,6 @@ impl CoreFacade {
 
     async fn save_config(&self, cfg: &AppConfig) -> Result<()> {
         Self::write_config_atomic(&self.paths.config_file, cfg)
-    }
-
-    fn compute_snapshot_stats(&self) -> LocalSnapshotStats {
-        let mut count = 0usize;
-        let mut total_bytes = 0u64;
-        if let Ok(entries) = std::fs::read_dir(&self.paths.snapshots_dir) {
-            for entry in entries.flatten() {
-                if let Ok(meta) = entry.metadata() {
-                    count += 1;
-                    if meta.is_file() {
-                        total_bytes += meta.len();
-                    }
-                }
-            }
-        }
-        LocalSnapshotStats {
-            snapshot_count: count,
-            max_retained: MAX_RETAINED_SNAPSHOTS,
-            total_bytes,
-        }
     }
 
     pub fn is_monitor_view_active(&self) -> bool {
@@ -372,7 +354,8 @@ impl CoreFacade {
             tunnels,
             metrics: self.monitor.snapshot_metrics().await,
             containers: self.monitor.snapshot_containers().await,
-            snapshot_stats: self.compute_snapshot_stats(),
+            snapshot_stats: self.sync.snapshot_stats(),
+            sync_progress: self.sync.current_progress().await,
             pending_prompts,
             recent_logs,
             daemon_started_at: Some(self.started_at),
@@ -891,6 +874,90 @@ impl CoreFacade {
                 self.launch_external_client_with_preflight(&profile_id, db_kind)
                     .await
             }
+            IpcRequest::StartSync {
+                profile_id,
+                direction,
+                include_postgres,
+                include_neo4j,
+                include_redis,
+            } => {
+                let (profile, all_profiles) = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (profile, cfg.profiles.clone())
+                };
+                match self
+                    .sync
+                    .start_sync(
+                        profile,
+                        all_profiles,
+                        SyncOptions {
+                            direction,
+                            include_postgres,
+                            include_neo4j,
+                            include_redis,
+                        },
+                        self.ssh_pool.clone(),
+                        self.secrets.clone(),
+                        self.events_tx.clone(),
+                    )
+                    .await
+                {
+                    Ok(()) => {
+                        self.push_diagnostic(
+                            DiagnosticLevel::Info,
+                            "sync",
+                            format!("Started {:?} sync for profile '{profile_id}'", direction),
+                        )
+                        .await;
+                        IpcResponse::Ok
+                    }
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::CancelSync => {
+                if self.sync.cancel_active().await {
+                    self.push_diagnostic(
+                        DiagnosticLevel::Warn,
+                        "sync",
+                        "Cancellation requested for active sync job",
+                    )
+                    .await;
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::RollbackSnapshot {
+                profile_id,
+                snapshot_id,
+            } => {
+                let profile = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    profile
+                };
+                match self.sync.rollback_snapshot(&profile, &snapshot_id).await {
+                    Ok(msg) => {
+                        self.push_diagnostic(DiagnosticLevel::Info, "sync", msg)
+                            .await;
+                        IpcResponse::Ok
+                    }
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
             IpcRequest::ImportSshConfig { path } => match import_ssh_config(path.as_deref()) {
                 Ok(imported) => {
                     let mut cfg = self.config.write().await;
@@ -1125,6 +1192,7 @@ impl CoreFacade {
     }
 
     pub async fn shutdown(&self) {
+        self.sync.cancel_active().await;
         self.tunnels.stop_all().await;
         self.ssh_pool.close_all().await;
         let _ = std::fs::remove_file(&self.paths.ipc_token_file);

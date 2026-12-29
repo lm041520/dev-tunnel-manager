@@ -107,12 +107,58 @@ pub struct DockerDiskUsage {
     pub build_cache_reclaimable: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncDirection {
+    Pull,
+    Push,
+    BackupOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncStage {
+    Idle,
+    PreCheck,
+    LocalSnapshot,
+    PrepareTarget,
+    Transfer,
+    Restore,
+    Cleanup,
+    Completed,
+    Failed,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncProgress {
+    pub profile_id: String,
+    pub direction: SyncDirection,
+    pub stage: SyncStage,
+    pub percent: f32,
+    pub message: String,
+    pub is_running: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalSnapshotInfo {
+    pub id: String,
+    pub profile_id: String,
+    pub created_at: DateTime<Utc>,
+    pub size_bytes: u64,
+    pub databases: Vec<String>,
+    pub path: String,
+}
+
 /// Summary of local `snapshots/` directory usage (rolling max 5 snapshots).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct LocalSnapshotStats {
     pub snapshot_count: usize,
     pub max_retained: usize,
     pub total_bytes: u64,
+    #[serde(default)]
+    pub items: Vec<LocalSnapshotInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -242,6 +288,7 @@ pub struct FullSnapshot {
     pub metrics: Vec<ServerMetrics>,
     pub containers: Vec<ContainerInfo>,
     pub snapshot_stats: LocalSnapshotStats,
+    pub sync_progress: Option<SyncProgress>,
     pub pending_prompts: Vec<PendingPrompt>,
     pub recent_logs: Vec<DiagnosticLogEntry>,
     pub daemon_started_at: Option<DateTime<Utc>>,

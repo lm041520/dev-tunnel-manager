@@ -18,9 +18,10 @@ use crate::data_view::{
 };
 use crate::i18n::Text;
 use crate::ipc_client::{DaemonUpdate, IpcClientHandle};
+use crate::sync_view::{render_sync_modals, render_sync_view, SyncViewState};
 use crate::theme::{apply_theme, Palette};
 use crate::widgets::{
-    bento_card, bold_text, format_bytes, format_rate, format_uptime, ghost_button,
+    bento_card, bold_text, format_rate, format_uptime, ghost_button,
     grouped_list_frame, hairline_divider, mono_tag, primary_button, segment_pill, service_badge,
     slim_progress_bar, soft_button, sparkline, status_pill, styled_input, subtle_card_frame,
     toggle_switch,
@@ -84,6 +85,7 @@ pub struct DtmGuiApp {
     profile_form: Option<ProfileFormState>,
     tunnel_form: Option<TunnelFormState>,
     data_view: DataQueryViewState,
+    sync_view: SyncViewState,
 }
 
 impl DtmGuiApp {
@@ -107,6 +109,7 @@ impl DtmGuiApp {
             profile_form: None,
             tunnel_form: None,
             data_view: DataQueryViewState::default(),
+            sync_view: SyncViewState::default(),
         }
     }
 
@@ -251,6 +254,13 @@ impl DtmGuiApp {
                         self.snapshot
                             .pending_prompts
                             .retain(|p| p.id != prompt_id);
+                    }
+                    IpcEvent::SyncProgressUpdated(prog) => {
+                        let finished = !prog.is_running;
+                        self.snapshot.sync_progress = Some(prog);
+                        if finished {
+                            self.ipc.send(IpcRequest::GetSnapshot);
+                        }
                     }
                     IpcEvent::ResyncRequired => {
                         self.ipc.send(IpcRequest::GetSnapshot);
@@ -1888,6 +1898,7 @@ impl DtmGuiApp {
                     env_cloud_overrides: Default::default(),
                     env_local_overrides: Default::default(),
                     db: Default::default(),
+                    sync: Default::default(),
                 };
                 self.ipc.send(IpcRequest::UpsertProfile { profile });
                 self.ipc.send(IpcRequest::GetSnapshot);
@@ -2252,40 +2263,31 @@ impl eframe::App for DtmGuiApp {
                                     }
                                 }
                                 ActiveTab::Sync => {
-                                    let st = &self.snapshot.snapshot_stats;
-                                    bento_card(&palette).show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(icons::GIT_DIFF)
-                                                    .size(16.0)
-                                                    .color(palette.accent),
-                                            );
-                                            ui.label(bold_text(
-                                                txt.t("Git 式手动数据同步", "Git-Style Data Sync"),
-                                                14.5,
-                                                palette.text_primary,
-                                            ));
-                                            mono_tag(
-                                                ui,
-                                                &format!(
-                                                    "本地快照 {}/{} · {}",
-                                                    st.snapshot_count,
-                                                    st.max_retained,
-                                                    format_bytes(st.total_bytes)
-                                                ),
-                                                &palette,
-                                            );
-                                        });
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(txt.t(
-                                                "支持明确方向的手动 Pull / Push、覆盖前自动快照回滚与异常自动善后清理。",
-                                                "Explicit manual Pull/Push with pre-overwrite local snapshots and guaranteed failure cleanup.",
-                                            ))
-                                            .color(palette.text_secondary),
-                                        );
+                                    let active_profile = self.current_profile_id().and_then(|pid| {
+                                        self.snapshot
+                                            .config
+                                            .profiles
+                                            .iter()
+                                            .find(|pr| pr.id == pid)
+                                            .cloned()
                                     });
+                                    let sync_progress = self.snapshot.sync_progress.clone();
+                                    let snapshot_stats = self.snapshot.snapshot_stats.clone();
+                                    let mut pending_toast: Option<(String, bool)> = None;
+                                    render_sync_view(
+                                        &mut self.sync_view,
+                                        active_profile.as_ref(),
+                                        sync_progress.as_ref(),
+                                        &snapshot_stats,
+                                        &self.ipc,
+                                        ui,
+                                        &palette,
+                                        &txt,
+                                        |msg, is_err| pending_toast = Some((msg, is_err)),
+                                    );
+                                    if let Some((msg, is_err)) = pending_toast {
+                                        self.show_toast(msg, is_err);
+                                    }
                                 }
                                 ActiveTab::Agent => {
                                     bento_card(&palette).show(ui, |ui| {
@@ -2329,6 +2331,15 @@ impl eframe::App for DtmGuiApp {
             let mut pending_toast: Option<(String, bool)> = None;
             render_db_settings_modal(
                 &mut self.data_view,
+                active_profile.as_ref(),
+                &self.ipc,
+                ctx,
+                &palette,
+                &txt,
+                |msg, is_err| pending_toast = Some((msg, is_err)),
+            );
+            render_sync_modals(
+                &mut self.sync_view,
                 active_profile.as_ref(),
                 &self.ipc,
                 ctx,

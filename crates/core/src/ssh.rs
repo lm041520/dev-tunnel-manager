@@ -742,6 +742,7 @@ fn parse_ssh_config_str(content: &str) -> Vec<ServerProfile> {
                 env_cloud_overrides: HashMap::new(),
                 env_local_overrides: HashMap::new(),
                 db: Default::default(),
+                sync: Default::default(),
             })
         })
         .collect()
@@ -927,6 +928,7 @@ Host *
             env_cloud_overrides: HashMap::new(),
             env_local_overrides: HashMap::new(),
             db: Default::default(),
+            sync: Default::default(),
         };
 
         let secrets = SecretStore::new();

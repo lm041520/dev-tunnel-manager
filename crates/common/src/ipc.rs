@@ -7,7 +7,7 @@ use crate::config::{
 use crate::models::{
     ConnectionTestResult, ContainerInfo, DbQueryResult, DiagnosticLogEntry, DockerDiskUsage,
     EnvInspectionReport, FullSnapshot, PendingPrompt, PortConflict, PreflightReport, ServerMetrics,
-    TunnelRuntimeStatus,
+    SyncDirection, SyncProgress, TunnelRuntimeStatus,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,6 +113,21 @@ pub enum IpcRequest {
         profile_id: String,
         db_kind: DbKind,
     },
+    /// Starts a Git-style manual Pull/Push/BackupOnly data sync over a dedicated SSH session.
+    StartSync {
+        profile_id: String,
+        direction: SyncDirection,
+        include_postgres: bool,
+        include_neo4j: bool,
+        include_redis: bool,
+    },
+    /// Cancels an active data sync job and triggers guaranteed cleanup.
+    CancelSync,
+    /// Restores a previously saved local snapshot back into local Docker containers.
+    RollbackSnapshot {
+        profile_id: String,
+        snapshot_id: String,
+    },
     ImportSshConfig {
         /// Optional custom path; defaults to `~/.ssh/config`.
         path: Option<String>,
@@ -195,6 +210,7 @@ pub enum IpcEvent {
         idle_mins: u32,
     },
     DiagnosticLog(DiagnosticLogEntry),
+    SyncProgressUpdated(SyncProgress),
     PromptAdded(PendingPrompt),
     PromptResolved {
         prompt_id: String,
