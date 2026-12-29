@@ -166,7 +166,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
 
           {/* Historical Sessions Popover */}
           {historyOpen && (
-            <div className="absolute right-0 top-10 z-30 w-72 liquid-glass rounded-2xl p-2 shadow-2xl space-y-1 max-h-[320px] overflow-y-auto">
+            <div className="absolute right-0 top-10 z-30 w-72 bg-[var(--card-solid)] border border-[var(--border-strong)] rounded-2xl p-2 shadow-2xl space-y-1 max-h-[320px] overflow-y-auto">
               <div className="px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
                 本地会话历史 (SQLite)
               </div>

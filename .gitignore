@@ -6,5 +6,6 @@ Cargo.lock
 Thumbs.db
 .env
 .dev/
+/data/
 node_modules/
 apps/desktop/dist/

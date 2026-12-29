@@ -110,7 +110,7 @@ export const MemoryDrawer: React.FC<MemoryDrawerProps> = ({
           animate={{ x: 0, opacity: 1 }}
           exit={{ x: "100%", opacity: 0.7 }}
           transition={{ type: "spring", stiffness: 380, damping: 36 }}
-          className="fixed top-12 right-0 bottom-0 z-40 w-[520px] max-w-[75vw] liquid-glass border-l border-[var(--border-strong)] shadow-2xl flex flex-col"
+          className="fixed top-12 right-0 bottom-0 z-40 w-[520px] max-w-[75vw] bg-[var(--card-solid)] border-l border-[var(--border-strong)] shadow-[-16px_0_48px_rgba(0,0,0,0.14)] flex flex-col"
         >
           {/* Header */}
           <div className="px-4 py-3 border-b border-[var(--border)] flex items-center justify-between gap-2 shrink-0">

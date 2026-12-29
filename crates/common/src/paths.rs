@@ -19,9 +19,11 @@ pub struct AppPaths {
 
 impl AppPaths {
     pub fn resolve() -> Self {
-        let data_dir = ProjectDirs::from("io", "dtm", APP_NAME)
-            .map(|d| d.config_dir().to_path_buf())
-            .unwrap_or_else(|| PathBuf::from(".").join(APP_NAME));
+        let data_dir = Self::resolve_portable_dir().unwrap_or_else(|| {
+            ProjectDirs::from("io", "dtm", APP_NAME)
+                .map(|d| d.config_dir().to_path_buf())
+                .unwrap_or_else(|| PathBuf::from(".").join(APP_NAME))
+        });
 
         let logs_dir = data_dir.join("logs");
         Self {
@@ -35,6 +37,37 @@ impl AppPaths {
             logs_dir,
             data_dir,
         }
+    }
+
+    /// Supports portable local `data/` directory (via `DTM_DATA_DIR`, `<exe_dir>/data`,
+    /// or `<workspace_root>/data` when launched from `target/{debug,release}`).
+    fn resolve_portable_dir() -> Option<PathBuf> {
+        if let Ok(custom) = std::env::var("DTM_DATA_DIR") {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty() {
+                return Some(PathBuf::from(trimmed));
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(exe_dir) = exe.parent() {
+                let beside_exe = exe_dir.join("data");
+                if beside_exe.is_dir() {
+                    return Some(beside_exe);
+                }
+                // Check workspace root when running from `target/release/` or `target/debug/`
+                if let Some(target_dir) = exe_dir.parent() {
+                    if target_dir.file_name().and_then(|s| s.to_str()) == Some("target") {
+                        if let Some(repo_root) = target_dir.parent() {
+                            let repo_data = repo_root.join("data");
+                            if repo_data.is_dir() {
+                                return Some(repo_data);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        None
     }
 
     pub fn ensure_dirs(&self) -> std::io::Result<()> {
