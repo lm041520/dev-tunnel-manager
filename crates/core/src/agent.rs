@@ -3,13 +3,15 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use dtm_common::config::DbKind;
 use dtm_common::ipc::{DockerOp, IpcEvent, IpcRequest, IpcResponse};
-use dtm_common::models::{AgentChatMessage, AgentRole, AuditEntry, PromptKind};
+use dtm_common::models::{
+    AgentChatMessage, AgentRole, AuditEntry, ConnectionTestResult, PromptKind,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
@@ -212,6 +214,18 @@ fn tool_def(name: &str, description: &str, parameters: Value) -> Value {
     })
 }
 
+/// Normalizes an OpenAI-compatible base URL into a `/chat/completions` endpoint,
+/// tolerating users pasting either `https://api.deepseek.com`, `https://api.deepseek.com/v1`,
+/// or the full `https://api.deepseek.com/chat/completions` URL.
+pub fn resolve_chat_completions_url(base_url: &str) -> String {
+    let trimmed = base_url.trim().trim_end_matches('/');
+    if trimmed.ends_with("/chat/completions") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed}/chat/completions")
+    }
+}
+
 /// Redacts secrets & URL credentials and truncates tool output to 4 KB before sending to an LLM.
 pub fn sanitize_tool_output(raw: &str, known_secrets: &[&str]) -> String {
     let step1 = redact_secrets(raw, known_secrets);
@@ -271,6 +285,89 @@ impl OpsAgentService {
 
     pub async fn clear_history(&self) {
         self.messages.write().await.clear();
+    }
+
+    /// Probes the configured (or draft) OpenAI-compatible endpoint with a minimal 1-token request.
+    pub async fn test_connection(
+        &self,
+        facade: &CoreFacade,
+        base_url: &str,
+        model: &str,
+        api_key_override: Option<&str>,
+    ) -> ConnectionTestResult {
+        let base = base_url.trim();
+        let model_name = model.trim();
+        if base.is_empty() || model_name.is_empty() {
+            return ConnectionTestResult {
+                profile_id: "agent".to_string(),
+                ok: false,
+                rtt_ms: None,
+                message: "请先填写 Base URL 和模型名称".to_string(),
+            };
+        }
+
+        let endpoint = resolve_chat_completions_url(base);
+        let is_local_llm = base.contains("127.0.0.1") || base.contains("localhost");
+        let api_key = api_key_override
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| {
+                let sref = "agent-llm-api-key";
+                facade.secrets().get(sref).ok()
+            })
+            .unwrap_or_default();
+
+        if api_key.is_empty() && !is_local_llm {
+            return ConnectionTestResult {
+                profile_id: "agent".to_string(),
+                ok: false,
+                rtt_ms: None,
+                message: "未提供 API Key（请填写后测试）".to_string(),
+            };
+        }
+
+        let body = json!({
+            "model": model_name,
+            "messages": [{ "role": "user", "content": "ping" }],
+            "max_tokens": 1,
+        });
+
+        let mut req = self.http.post(&endpoint).json(&body);
+        if !api_key.is_empty() {
+            req = req.bearer_auth(&api_key);
+        }
+
+        let start = Instant::now();
+        match req.send().await {
+            Ok(resp) => {
+                let rtt = start.elapsed().as_millis() as u32;
+                let status = resp.status();
+                let raw = resp.text().await.unwrap_or_default();
+                if status.is_success() {
+                    ConnectionTestResult {
+                        profile_id: "agent".to_string(),
+                        ok: true,
+                        rtt_ms: Some(rtt),
+                        message: format!("Agent 连接成功 · {model_name} ({rtt} ms)"),
+                    }
+                } else {
+                    let preview: String = raw.chars().take(180).collect();
+                    ConnectionTestResult {
+                        profile_id: "agent".to_string(),
+                        ok: false,
+                        rtt_ms: Some(rtt),
+                        message: format!("HTTP {status} ({endpoint}): {preview}"),
+                    }
+                }
+            }
+            Err(err) => ConnectionTestResult {
+                profile_id: "agent".to_string(),
+                ok: false,
+                rtt_ms: None,
+                message: format!("请求失败 ({endpoint}): {err}"),
+            },
+        }
     }
 
     fn next_id(&self, prefix: &str) -> String {
@@ -427,7 +524,7 @@ impl OpsAgentService {
 
         let tools = build_tool_schemas();
         let max_steps = agent_cfg.max_tool_steps.clamp(1, 10);
-        let endpoint = format!("{base_url}/chat/completions");
+        let endpoint = resolve_chat_completions_url(&base_url);
 
         for _step in 0..max_steps {
             let body = json!({
@@ -920,6 +1017,22 @@ mod tests {
         assert_eq!(
             classify_tool_level("prune_docker_safe"),
             Some(ToolLevel::L3HighImpact)
+        );
+    }
+
+    #[test]
+    fn resolve_url_handles_full_and_base_paths() {
+        assert_eq!(
+            resolve_chat_completions_url("https://api.deepseek.com"),
+            "https://api.deepseek.com/chat/completions"
+        );
+        assert_eq!(
+            resolve_chat_completions_url("https://api.deepseek.com/v1/"),
+            "https://api.deepseek.com/v1/chat/completions"
+        );
+        assert_eq!(
+            resolve_chat_completions_url("https://api.deepseek.com/chat/completions"),
+            "https://api.deepseek.com/chat/completions"
         );
     }
 

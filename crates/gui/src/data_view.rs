@@ -768,6 +768,19 @@ pub fn render_db_settings_modal(
         on_toast("已从 .env 反向导入连接配置与密钥链凭据".to_string(), false);
         keep_open = false;
     } else if save_clicked {
+        // Send UpsertProfile FIRST (only updating env_file_path) so it never clobbers
+        // the `*_password_secret_ref` fields written by `SaveDbConnection` below.
+        if let Some(existing) = profile_opt {
+            let mut updated_profile = existing.clone();
+            updated_profile.env_file_path = if draft.env_path.trim().is_empty() {
+                None
+            } else {
+                Some(draft.env_path.trim().to_string())
+            };
+            ipc.send(IpcRequest::UpsertProfile {
+                profile: updated_profile,
+            });
+        }
         ipc.send(IpcRequest::SaveDbConnection {
             profile_id: draft.profile_id.clone(),
             db: draft.db.clone(),
@@ -778,18 +791,6 @@ pub fn render_db_settings_modal(
         ipc.send(IpcRequest::UpdateExternalTools {
             tools: draft.tools.clone(),
         });
-        if let Some(existing) = profile_opt {
-            let mut updated_profile = existing.clone();
-            updated_profile.env_file_path = if draft.env_path.trim().is_empty() {
-                None
-            } else {
-                Some(draft.env_path.trim().to_string())
-            };
-            updated_profile.db = draft.db.clone();
-            ipc.send(IpcRequest::UpsertProfile {
-                profile: updated_profile,
-            });
-        }
         ipc.send(IpcRequest::GetSnapshot);
         on_toast("已保存数据库与外联配置".to_string(), false);
     }

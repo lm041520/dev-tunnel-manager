@@ -133,6 +133,12 @@ pub enum IpcRequest {
         config: AgentConfig,
         api_key: Option<String>,
     },
+    /// Tests connectivity and credentials for an OpenAI-compatible LLM endpoint.
+    TestAgentConnection {
+        base_url: String,
+        model: String,
+        api_key_override: Option<String>,
+    },
     /// Sends a natural-language ops query to the built-in Ops Agent.
     AgentSendMessage {
         profile_id: Option<String>,

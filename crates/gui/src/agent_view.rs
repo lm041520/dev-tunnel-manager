@@ -414,8 +414,8 @@ pub fn render_agent_modals(
                     if segment_pill(ui, "DeepSeek", state.edit_base_url.contains("deepseek"), p)
                         .clicked()
                     {
-                        state.edit_base_url = "https://api.deepseek.com/v1".to_string();
-                        state.edit_model = "deepseek-chat".to_string();
+                        state.edit_base_url = "https://api.deepseek.com".to_string();
+                        state.edit_model = "deepseek-flash".to_string();
                     }
                     if segment_pill(ui, "Ollama 本地", state.edit_base_url.contains("11434"), p)
                         .clicked()
@@ -465,6 +465,28 @@ pub fn render_agent_modals(
 
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
+                    if soft_button(
+                        ui,
+                        icons::LIGHTNING,
+                        txt.t("测试连接", "Test Connection"),
+                        p.accent,
+                        p,
+                    )
+                    .clicked()
+                    {
+                        let key_opt = if state.edit_api_key.trim().is_empty() {
+                            None
+                        } else {
+                            Some(state.edit_api_key.trim().to_string())
+                        };
+                        ipc.send(IpcRequest::TestAgentConnection {
+                            base_url: state.edit_base_url.trim().to_string(),
+                            model: state.edit_model.trim().to_string(),
+                            api_key_override: key_opt,
+                        });
+                        on_toast(txt.t("正在测试 LLM 连接...", "Testing LLM connection...").to_string(), false);
+                    }
+
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if primary_button(ui, icons::CHECK, txt.t("保存配置", "Save"), p).clicked()
                         {

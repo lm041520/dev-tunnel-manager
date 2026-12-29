@@ -998,6 +998,17 @@ impl CoreFacade {
                 }
                 IpcResponse::Ok
             }
+            IpcRequest::TestAgentConnection {
+                base_url,
+                model,
+                api_key_override,
+            } => {
+                let res = self
+                    .agent
+                    .test_connection(self, &base_url, &model, api_key_override.as_deref())
+                    .await;
+                IpcResponse::ConnectionTest(res)
+            }
             IpcRequest::AgentSendMessage {
                 profile_id,
                 message,
