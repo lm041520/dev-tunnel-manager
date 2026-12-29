@@ -15,6 +15,7 @@ use dtm_common::IPC_PROTOCOL_VERSION;
 use tokio::sync::{broadcast, oneshot, RwLock};
 use tracing::{info, warn};
 
+use crate::agent::OpsAgentService;
 use crate::db::DbQueryService;
 use crate::env::{import_from_env_file, inspect_env_file, switch_env_mode};
 use crate::monitor::MonitorService;
@@ -44,6 +45,7 @@ pub struct CoreFacade {
     monitor: MonitorService,
     db_service: DbQueryService,
     sync: Arc<SyncService>,
+    agent: Arc<OpsAgentService>,
     secrets: Arc<SecretStore>,
     monitor_view_active: AtomicBool,
     pending_prompts: Arc<RwLock<HashMap<String, PendingPromptEntry>>>,
@@ -135,6 +137,7 @@ impl CoreFacade {
             monitor: MonitorService::new(),
             db_service: DbQueryService::new(),
             sync,
+            agent: Arc::new(OpsAgentService::new()),
             secrets: Arc::new(SecretStore::new()),
             monitor_view_active: AtomicBool::new(false),
             pending_prompts,
@@ -330,6 +333,10 @@ impl CoreFacade {
         self.events_tx.subscribe()
     }
 
+    pub fn emit_event(&self, event: IpcEvent) {
+        let _ = self.events_tx.send(event);
+    }
+
     pub fn paths(&self) -> &AppPaths {
         &self.paths
     }
@@ -358,11 +365,22 @@ impl CoreFacade {
             sync_progress: self.sync.current_progress().await,
             pending_prompts,
             recent_logs,
+            agent_messages: self.agent.history().await,
+            agent_busy: self.agent.is_busy(),
             daemon_started_at: Some(self.started_at),
         }
     }
 
-    pub async fn handle_request(&self, req: IpcRequest) -> IpcResponse {
+    /// Type-erased `Send` wrapper around `handle_request` used by `OpsAgentService`
+    /// to avoid recursive async `Send` auto-trait cycles.
+    pub fn handle_request_boxed<'a>(
+        self: &'a Arc<Self>,
+        req: IpcRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = IpcResponse> + Send + 'a>> {
+        Box::pin(self.handle_request(req))
+    }
+
+    pub async fn handle_request(self: &Arc<Self>, req: IpcRequest) -> IpcResponse {
         match req {
             IpcRequest::Hello {
                 protocol_version,
@@ -958,6 +976,43 @@ impl CoreFacade {
                     },
                 }
             }
+            IpcRequest::SaveAgentConfig {
+                mut config,
+                api_key,
+            } => {
+                if let Some(key) = api_key.filter(|s| !s.trim().is_empty()) {
+                    let sref = "agent-llm-api-key".to_string();
+                    if let Err(err) = self.secrets.set(&sref, key.trim()) {
+                        return IpcResponse::Error {
+                            message: format!("Failed to store LLM API key in keyring: {err}"),
+                        };
+                    }
+                    config.api_key_secret_ref = Some(sref);
+                }
+                let mut cfg = self.config.write().await;
+                cfg.agent = config;
+                if let Err(err) = self.save_config(&cfg).await {
+                    return IpcResponse::Error {
+                        message: format!("Failed to save Agent config: {err}"),
+                    };
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::AgentSendMessage {
+                profile_id,
+                message,
+            } => {
+                match Box::pin(self.agent.send_message(self.clone(), profile_id, message)).await {
+                    Ok(()) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::AgentClearHistory => {
+                self.agent.clear_history().await;
+                IpcResponse::Ok
+            }
             IpcRequest::ImportSshConfig { path } => match import_ssh_config(path.as_deref()) {
                 Ok(imported) => {
                     let mut cfg = self.config.write().await;
@@ -1200,7 +1255,7 @@ impl CoreFacade {
     }
 
     async fn launch_external_client_with_preflight(
-        &self,
+        self: &Arc<Self>,
         profile_id: &str,
         db_kind: DbKind,
     ) -> IpcResponse {

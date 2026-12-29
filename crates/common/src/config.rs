@@ -14,6 +14,8 @@ pub struct AppConfig {
     pub snippets: Vec<QuerySnippet>,
     #[serde(default)]
     pub external_tools: ExternalToolsConfig,
+    #[serde(default)]
+    pub agent: AgentConfig,
 }
 
 impl Default for AppConfig {
@@ -24,6 +26,41 @@ impl Default for AppConfig {
             ui: UiConfig::default(),
             snippets: default_query_snippets(),
             external_tools: ExternalToolsConfig::default(),
+            agent: AgentConfig::default(),
+        }
+    }
+}
+
+/// Configuration for the built-in OpenAI-compatible Ops Agent.
+/// The API key itself is stored exclusively in OS `keyring` under `api_key_secret_ref`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentConfig {
+    #[serde(default = "default_agent_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_agent_model")]
+    pub model: String,
+    pub api_key_secret_ref: Option<String>,
+    #[serde(default = "default_agent_max_steps")]
+    pub max_tool_steps: usize,
+}
+
+fn default_agent_base_url() -> String {
+    "https://api.openai.com/v1".to_string()
+}
+fn default_agent_model() -> String {
+    "gpt-4o-mini".to_string()
+}
+fn default_agent_max_steps() -> usize {
+    6
+}
+
+impl Default for AgentConfig {
+    fn default() -> Self {
+        Self {
+            base_url: default_agent_base_url(),
+            model: default_agent_model(),
+            api_key_secret_ref: None,
+            max_tool_steps: default_agent_max_steps(),
         }
     }
 }

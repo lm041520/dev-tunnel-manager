@@ -1,13 +1,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    DbConnectionConfig, DbKind, ExternalToolsConfig, QuerySnippet, ServerProfile, TunnelRule,
-    UiConfig,
+    AgentConfig, DbConnectionConfig, DbKind, ExternalToolsConfig, QuerySnippet, ServerProfile,
+    TunnelRule, UiConfig,
 };
 use crate::models::{
-    ConnectionTestResult, ContainerInfo, DbQueryResult, DiagnosticLogEntry, DockerDiskUsage,
-    EnvInspectionReport, FullSnapshot, PendingPrompt, PortConflict, PreflightReport, ServerMetrics,
-    SyncDirection, SyncProgress, TunnelRuntimeStatus,
+    AgentChatMessage, ConnectionTestResult, ContainerInfo, DbQueryResult, DiagnosticLogEntry,
+    DockerDiskUsage, EnvInspectionReport, FullSnapshot, PendingPrompt, PortConflict,
+    PreflightReport, ServerMetrics, SyncDirection, SyncProgress, TunnelRuntimeStatus,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,6 +128,18 @@ pub enum IpcRequest {
         profile_id: String,
         snapshot_id: String,
     },
+    /// Saves OpenAI-compatible Ops Agent config (API key stored exclusively in OS `keyring`).
+    SaveAgentConfig {
+        config: AgentConfig,
+        api_key: Option<String>,
+    },
+    /// Sends a natural-language ops query to the built-in Ops Agent.
+    AgentSendMessage {
+        profile_id: Option<String>,
+        message: String,
+    },
+    /// Clears in-memory Ops Agent conversation history.
+    AgentClearHistory,
     ImportSshConfig {
         /// Optional custom path; defaults to `~/.ssh/config`.
         path: Option<String>,
@@ -214,6 +226,10 @@ pub enum IpcEvent {
     PromptAdded(PendingPrompt),
     PromptResolved {
         prompt_id: String,
+    },
+    AgentMessageAdded(AgentChatMessage),
+    AgentBusyChanged {
+        busy: bool,
     },
     /// Emitted when a slow subscriber lagged behind the broadcast buffer and must resync.
     ResyncRequired,

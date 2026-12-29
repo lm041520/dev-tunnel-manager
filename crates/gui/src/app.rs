@@ -13,6 +13,9 @@ use egui::{
 };
 use egui_phosphor::regular as icons;
 
+use crate::agent_view::{
+    render_agent_modals, render_agent_view, AgentNavTarget, AgentViewState,
+};
 use crate::data_view::{
     connection_url_for, render_data_query_view, render_db_settings_modal, DataQueryViewState,
 };
@@ -86,6 +89,7 @@ pub struct DtmGuiApp {
     tunnel_form: Option<TunnelFormState>,
     data_view: DataQueryViewState,
     sync_view: SyncViewState,
+    agent_view: AgentViewState,
 }
 
 impl DtmGuiApp {
@@ -110,6 +114,7 @@ impl DtmGuiApp {
             tunnel_form: None,
             data_view: DataQueryViewState::default(),
             sync_view: SyncViewState::default(),
+            agent_view: AgentViewState::default(),
         }
     }
 
@@ -262,6 +267,15 @@ impl DtmGuiApp {
                             self.ipc.send(IpcRequest::GetSnapshot);
                         }
                     }
+                    IpcEvent::AgentMessageAdded(msg) => {
+                        self.snapshot.agent_messages.push(msg);
+                        if self.snapshot.agent_messages.len() > 60 {
+                            self.snapshot.agent_messages.remove(0);
+                        }
+                    }
+                    IpcEvent::AgentBusyChanged { busy } => {
+                        self.snapshot.agent_busy = busy;
+                    }
                     IpcEvent::ResyncRequired => {
                         self.ipc.send(IpcRequest::GetSnapshot);
                     }
@@ -369,6 +383,15 @@ impl DtmGuiApp {
                             key_path: "~/.ssh/id_rsa".to_string(),
                             ..Default::default()
                         });
+                    }
+
+                    // Subtle Ctrl+K command palette trigger
+                    if ghost_button(ui, &format!("{}  Ctrl+K", icons::MAGNIFYING_GLASS), p.text_muted)
+                        .on_hover_text(txt.t("全局快捷指令栏 (Ctrl+K)", "Quick Command Bar (Ctrl+K)"))
+                        .clicked()
+                    {
+                        self.agent_view.cmd_palette_open = true;
+                        self.agent_view.cmd_palette_query.clear();
                     }
 
                     // Draggable spacer
@@ -2290,29 +2313,26 @@ impl eframe::App for DtmGuiApp {
                                     }
                                 }
                                 ActiveTab::Agent => {
-                                    bento_card(&palette).show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(icons::SPARKLE)
-                                                    .size(16.0)
-                                                    .color(palette.accent),
-                                            );
-                                            ui.label(bold_text(
-                                                txt.t("轻量级内置运维 Agent", "Built-In Ops Agent"),
-                                                14.5,
-                                                palette.text_primary,
-                                            ));
-                                        });
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(txt.t(
-                                                "基于白名单 Tool 与 L1/L2/L3 审批闸门执行运维诊断与操作，严禁裸 Shell。",
-                                                "Allowlisted tool calling with L1/L2/L3 approval gates; no raw shell execution.",
-                                            ))
-                                            .color(palette.text_secondary),
-                                        );
-                                    });
+                                    let active_pid = self.current_profile_id();
+                                    let agent_cfg = self.snapshot.config.agent.clone();
+                                    let messages = self.snapshot.agent_messages.clone();
+                                    let busy = self.snapshot.agent_busy;
+                                    let mut pending_toast: Option<(String, bool)> = None;
+                                    render_agent_view(
+                                        &mut self.agent_view,
+                                        &agent_cfg,
+                                        &messages,
+                                        busy,
+                                        active_pid.as_deref(),
+                                        &self.ipc,
+                                        ui,
+                                        &palette,
+                                        &txt,
+                                        |msg, is_err| pending_toast = Some((msg, is_err)),
+                                    );
+                                    if let Some((msg, is_err)) = pending_toast {
+                                        self.show_toast(msg, is_err);
+                                    }
                                 }
                             });
                     });
@@ -2347,6 +2367,24 @@ impl eframe::App for DtmGuiApp {
                 &txt,
                 |msg, is_err| pending_toast = Some((msg, is_err)),
             );
+            let active_pid = self.current_profile_id();
+            let agent_cfg = self.snapshot.config.agent.clone();
+            if let Some(nav) = render_agent_modals(
+                &mut self.agent_view,
+                &agent_cfg,
+                active_pid.as_deref(),
+                &self.ipc,
+                ctx,
+                &palette,
+                &txt,
+                |msg, is_err| pending_toast = Some((msg, is_err)),
+            ) {
+                self.active_tab = match nav {
+                    AgentNavTarget::Agent => ActiveTab::Agent,
+                    AgentNavTarget::Sync => ActiveTab::Sync,
+                    AgentNavTarget::DataQuery => ActiveTab::DataQuery,
+                };
+            }
             if let Some((msg, is_err)) = pending_toast {
                 self.show_toast(msg, is_err);
             }

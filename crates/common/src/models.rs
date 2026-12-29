@@ -281,6 +281,23 @@ pub struct EnvInspectionReport {
     pub summary: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    User,
+    Assistant,
+    Tool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentChatMessage {
+    pub id: String,
+    pub role: AgentRole,
+    pub content: String,
+    pub tool_name: Option<String>,
+    pub timestamp: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FullSnapshot {
     pub config: AppConfig,
@@ -291,6 +308,10 @@ pub struct FullSnapshot {
     pub sync_progress: Option<SyncProgress>,
     pub pending_prompts: Vec<PendingPrompt>,
     pub recent_logs: Vec<DiagnosticLogEntry>,
+    #[serde(default)]
+    pub agent_messages: Vec<AgentChatMessage>,
+    #[serde(default)]
+    pub agent_busy: bool,
     pub daemon_started_at: Option<DateTime<Utc>>,
 }
 

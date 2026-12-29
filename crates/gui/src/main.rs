@@ -1,3 +1,4 @@
+mod agent_view;
 mod app;
 mod data_view;
 mod fonts;
