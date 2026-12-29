@@ -1,4 +1,6 @@
 import React, { useState } from "react";
+import { motion } from "motion/react";
+import NumberFlow from "@number-flow/react";
 import {
   ShieldCheck,
   Zap,
@@ -18,6 +20,7 @@ import type {
   TunnelRuntimeStatus,
 } from "../types";
 import { Sparkline } from "../components/Sparkline";
+import { SpotlightCard } from "../components/SpotlightCard";
 import { Modal } from "../components/Modal";
 import { formatRate, formatUptime } from "../lib/format";
 
@@ -156,67 +159,95 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
       </div>
 
-      {/* Top 3 Bento Telemetry Cards */}
-      <div className="grid grid-cols-3 gap-3.5">
-        <div className="nordic-card rounded-2xl p-4">
+      {/* Top 3 Liquid Glass Spotlight Bento Telemetry Cards */}
+      <div className="grid grid-cols-3 gap-4">
+        <SpotlightCard
+          className="p-4"
+          spotlightColor="rgba(79, 108, 245, 0.12)"
+          hoverLift
+        >
           <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
-            <span>CPU 负载</span>
-            <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
+            <span className="font-medium">CPU 负载</span>
+            <span className="inline-flex items-center gap-1 font-mono text-[10.5px] px-2 py-0.5 rounded-full bg-[var(--accent)]/10 text-[var(--accent)]">
+              <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
               实时
             </span>
           </div>
-          <div className="text-[26px] font-semibold tracking-tight mt-1 tabular-nums">
-            {cpu.toFixed(1)}%
+          <div className="text-[28px] font-semibold tracking-tight mt-1 tabular-nums">
+            <NumberFlow
+              value={Number(cpu.toFixed(1))}
+              format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+              suffix="%"
+            />
           </div>
           <div className="mt-2">
-            <Sparkline points={cpuPts} color="#4f6cf5" height={36} />
+            <Sparkline points={cpuPts} color="#4f6cf5" height={38} />
           </div>
-        </div>
+        </SpotlightCard>
 
-        <div className="nordic-card rounded-2xl p-4">
+        <SpotlightCard
+          className="p-4"
+          spotlightColor="rgba(16, 185, 129, 0.12)"
+          hoverLift
+        >
           <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
-            <span>内存水位</span>
+            <span className="font-medium">内存水位</span>
             <span className="font-mono text-[11px] text-[var(--text-muted)]">
               {metrics ? `${metrics.mem_used_mb} / ${metrics.mem_total_mb} MB` : "--"}
             </span>
           </div>
           <div
-            className="text-[26px] font-semibold tracking-tight mt-1 tabular-nums"
+            className="text-[28px] font-semibold tracking-tight mt-1 tabular-nums"
             style={{ color: memColor }}
           >
-            {memPct.toFixed(1)}%
+            <NumberFlow
+              value={Number(memPct.toFixed(1))}
+              format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+              suffix="%"
+            />
           </div>
           <div className="mt-2">
-            <Sparkline points={memPts} color={memColor} height={36} />
+            <Sparkline points={memPts} color={memColor} height={38} />
           </div>
-        </div>
+        </SpotlightCard>
 
-        <div className="nordic-card rounded-2xl p-4 flex flex-col justify-between">
-          <div>
-            <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
-              <span>系统盘 & Swap</span>
-              <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                {metrics
-                  ? `${metrics.disk_used_gb.toFixed(1)} / ${metrics.disk_total_gb.toFixed(1)} GB`
-                  : "--"}
-              </span>
+        <SpotlightCard
+          className="p-4"
+          spotlightColor="rgba(245, 158, 11, 0.11)"
+          hoverLift
+        >
+          <div className="h-full flex flex-col justify-between">
+            <div>
+              <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
+                <span className="font-medium">系统盘 & Swap</span>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {metrics
+                    ? `${metrics.disk_used_gb.toFixed(1)} / ${metrics.disk_total_gb.toFixed(1)} GB`
+                    : "--"}
+                </span>
+              </div>
+              <div className="text-[28px] font-semibold tracking-tight mt-1 tabular-nums">
+                <NumberFlow
+                  value={Number(diskPct.toFixed(1))}
+                  format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                  suffix="%"
+                />
+              </div>
             </div>
-            <div className="text-[26px] font-semibold tracking-tight mt-1 tabular-nums">
-              {diskPct.toFixed(1)}%
+            <div className="space-y-2 mt-2">
+              <div className="h-1.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden">
+                <motion.div
+                  className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-indigo-400"
+                  animate={{ width: `${Math.min(100, diskPct)}%` }}
+                  transition={{ type: "spring", stiffness: 200, damping: 28 }}
+                />
+              </div>
+              <div className="font-mono text-[11px] text-[var(--text-muted)]">
+                Swap {metrics ? `${metrics.swap_used_mb} / ${metrics.swap_total_mb} MB` : "--"}
+              </div>
             </div>
           </div>
-          <div className="space-y-2 mt-2">
-            <div className="h-1.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden">
-              <div
-                className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
-                style={{ width: `${Math.min(100, diskPct)}%` }}
-              />
-            </div>
-            <div className="font-mono text-[11px] text-[var(--text-muted)]">
-              Swap {metrics ? `${metrics.swap_used_mb} / ${metrics.swap_total_mb} MB` : "--"}
-            </div>
-          </div>
-        </div>
+        </SpotlightCard>
       </div>
 
       {/* Port Forwarding Section */}
@@ -300,69 +331,77 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               }
 
               return (
-                <div
+                <SpotlightCard
                   key={rule.id}
-                  className="nordic-card rounded-2xl p-4 flex flex-col justify-between gap-3 group hover:border-[var(--border-strong)] transition"
+                  hoverLift
+                  spotlightColor={
+                    isOn ? "rgba(16, 185, 129, 0.13)" : "rgba(79, 108, 245, 0.09)"
+                  }
+                  className="p-4 group"
                 >
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`${badge.bg} w-10 h-10 rounded-xl text-white font-semibold text-[13px] flex items-center justify-center shrink-0 shadow-xs`}
-                      >
-                        {badge.label}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[14px] font-semibold truncate">
-                            {rule.name}
-                          </span>
-                          <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
-                            {modeTag}
-                          </span>
+                  <div className="flex flex-col justify-between gap-3 h-full">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div
+                          className={`${badge.bg} w-10 h-10 rounded-xl text-white font-semibold text-[13px] flex items-center justify-center shrink-0 shadow-sm`}
+                        >
+                          {badge.label}
                         </div>
-                        <div className="font-mono text-[11.5px] text-[var(--text-secondary)] truncate mt-0.5">
-                          {rule.mode === "dynamic_socks5"
-                            ? `SOCKS5 ${rule.local_host}:${rule.local_port}`
-                            : `${rule.local_host}:${rule.local_port} → ${rule.remote_port}`}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-[14px] font-semibold truncate">
+                              {rule.name}
+                            </span>
+                            <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
+                              {modeTag}
+                            </span>
+                          </div>
+                          <div className="font-mono text-[11.5px] text-[var(--text-secondary)] truncate mt-0.5">
+                            {rule.mode === "dynamic_socks5"
+                              ? `SOCKS5 ${rule.local_host}:${rule.local_port}`
+                              : `${rule.local_host}:${rule.local_port} → ${rule.remote_port}`}
+                          </div>
                         </div>
                       </div>
-                    </div>
 
-                    {/* Apple-style animated toggle switch */}
-                    <button
-                      onClick={() =>
-                        isOn
-                          ? onStopTunnel(profile.id, rule.id)
-                          : onStartTunnel(profile.id, rule.id)
-                      }
-                      className={`relative w-11 h-6 rounded-full transition-colors duration-200 shrink-0 cursor-pointer ${
-                        isOn ? "bg-emerald-500" : "bg-zinc-300 dark:bg-zinc-600"
-                      }`}
-                    >
-                      <span
-                        className={`absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
-                          isOn ? "translate-x-5" : "translate-x-0"
-                        }`}
-                      />
-                    </button>
-                  </div>
-
-                  <div className="pt-2.5 border-t border-[var(--border)] flex items-center justify-between text-[11.5px]">
-                    <span className={`${footerColor} truncate`}>{footerText}</span>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                        {st === "connected" ? formatUptime(rt?.connected_since) : "已停止"}
-                      </span>
+                      {/* Spring physics Apple-style toggle switch */}
                       <button
-                        onClick={() => onDeleteTunnel(profile.id, rule.id)}
-                        title="删除规则"
-                        className="opacity-0 group-hover:opacity-100 p-1 rounded text-[var(--text-muted)] hover:text-rose-600 transition cursor-pointer"
+                        onClick={() =>
+                          isOn
+                            ? onStopTunnel(profile.id, rule.id)
+                            : onStartTunnel(profile.id, rule.id)
+                        }
+                        className={`relative w-11 h-6 rounded-full p-0.5 flex items-center transition-colors duration-200 shrink-0 cursor-pointer ${
+                          isOn
+                            ? "bg-emerald-500 justify-end"
+                            : "bg-zinc-300/90 dark:bg-zinc-600 justify-start"
+                        }`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <motion.span
+                          layout
+                          transition={{ type: "spring", stiffness: 520, damping: 32 }}
+                          className="w-5 h-5 rounded-full bg-white shadow-sm"
+                        />
                       </button>
                     </div>
+
+                    <div className="pt-2.5 border-t border-[var(--border)] flex items-center justify-between text-[11.5px]">
+                      <span className={`${footerColor} truncate`}>{footerText}</span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                          {st === "connected" ? formatUptime(rt?.connected_since) : "已停止"}
+                        </span>
+                        <button
+                          onClick={() => onDeleteTunnel(profile.id, rule.id)}
+                          title="删除规则"
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded text-[var(--text-muted)] hover:text-rose-600 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
-                </div>
+                </SpotlightCard>
               );
             })}
           </div>

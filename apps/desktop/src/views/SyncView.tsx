@@ -1,4 +1,6 @@
 import React, { useState } from "react";
+import { motion } from "motion/react";
+import NumberFlow from "@number-flow/react";
 import {
   ArrowDown,
   ArrowUp,
@@ -8,6 +10,11 @@ import {
   RotateCcw,
   RefreshCw,
   Package,
+  Cloud,
+  Laptop,
+  ArrowRight,
+  ArrowLeft,
+  ShieldCheck,
 } from "lucide-react";
 import type {
   LocalSnapshotStats,
@@ -16,6 +23,8 @@ import type {
   SyncProgress,
 } from "../types";
 import { Modal } from "../components/Modal";
+import { SpotlightCard } from "../components/SpotlightCard";
+import { SpringSegmented } from "../components/SpringSegmented";
 import { formatBytes, formatTime } from "../lib/format";
 
 interface SyncViewProps {
@@ -94,129 +103,196 @@ export const SyncView: React.FC<SyncViewProps> = ({
       </div>
 
       {profile && (
-        <div className="nordic-card rounded-2xl p-4 space-y-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12.5px] font-semibold mr-1">同步方向</span>
-            {(
-              [
-                ["pull", "Pull 云端 → 本地", ArrowDown],
-                ["push", "Push 本地 → 云端", ArrowUp],
-                ["backup_only", "仅只读备份", Archive],
-              ] as const
-            ).map(([dir, label, Icon]) => (
-              <button
-                key={dir}
-                onClick={() => setDirection(dir)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12.5px] font-medium transition cursor-pointer ${
-                  direction === dir
-                    ? "bg-[var(--primary-bg)] text-[var(--primary-fg)]"
-                    : "nordic-subtle text-[var(--text-secondary)] hover:bg-[var(--hover)]"
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                {label}
-              </button>
-            ))}
+        <SpotlightCard
+          className="p-5 space-y-5"
+          spotlightColor={
+            direction === "push"
+              ? "rgba(225, 29, 72, 0.10)"
+              : direction === "backup_only"
+                ? "rgba(16, 185, 129, 0.10)"
+                : "rgba(79, 108, 245, 0.11)"
+          }
+        >
+          {/* Top Row: Spring Segmented Direction + DB Chips */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <SpringSegmented
+              id="sync-direction"
+              value={direction}
+              onChange={setDirection}
+              options={[
+                {
+                  value: "pull",
+                  label: "Pull 云端 → 本地",
+                  icon: <ArrowDown className="w-3.5 h-3.5" />,
+                },
+                {
+                  value: "push",
+                  label: "Push 本地 → 云端",
+                  icon: <ArrowUp className="w-3.5 h-3.5" />,
+                },
+                {
+                  value: "backup_only",
+                  label: "仅只读备份",
+                  icon: <Archive className="w-3.5 h-3.5" />,
+                },
+              ]}
+            />
+
+            <div className="flex items-center gap-1.5">
+              {[
+                ["PostgreSQL", pg, setPg],
+                ["Neo4j", neo4j, setNeo4j],
+                ["Redis", redis, setRedis],
+              ].map(([label, active, setter]) => (
+                <button
+                  key={label as string}
+                  onClick={() => (setter as (v: boolean) => void)(!(active as boolean))}
+                  className={`px-3 py-1.5 rounded-xl text-[12px] font-medium transition-all cursor-pointer border ${
+                    active
+                      ? "bg-[var(--accent)]/12 text-[var(--accent)] border-[var(--accent)]/35 shadow-xs"
+                      : "nordic-subtle text-[var(--text-secondary)] border-transparent hover:border-[var(--border-strong)]"
+                  }`}
+                >
+                  {active ? "✓ " : ""}
+                  {label as string}
+                </button>
+              ))}
+            </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12.5px] font-semibold mr-1">同步对象</span>
-            {[
-              ["PostgreSQL", pg, setPg],
-              ["Neo4j", neo4j, setNeo4j],
-              ["Redis", redis, setRedis],
-            ].map(([label, active, setter]) => (
-              <button
-                key={label as string}
-                onClick={() => (setter as (v: boolean) => void)(!(active as boolean))}
-                className={`px-3 py-1 rounded-lg text-[12px] font-medium transition cursor-pointer ${
-                  active
-                    ? "bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/30"
-                    : "nordic-subtle text-[var(--text-secondary)]"
-                }`}
-              >
-                {label as string}
-              </button>
-            ))}
-          </div>
+          {/* Visual Cloud <-> Local Topology Flow Diagram */}
+          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-4 p-4 rounded-2xl nordic-subtle">
+            {/* Cloud Node */}
+            <div className="liquid-glass rounded-xl p-3.5 flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-blue-500/12 text-blue-600 flex items-center justify-center shrink-0">
+                <Cloud className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] text-[var(--text-muted)] font-medium">
+                  云端底座 · {profile.name}
+                </div>
+                <div className="font-mono text-[12.5px] font-semibold truncate mt-0.5">
+                  {profile.sync.remote_pg_container}
+                </div>
+              </div>
+            </div>
 
-          <div className="nordic-subtle rounded-xl p-3 space-y-1 text-[12px]">
-            <div className="flex items-center gap-2 flex-wrap">
+            {/* Animated Flow Conduit */}
+            <div className="flex flex-col items-center gap-1.5 px-2 min-w-[130px]">
               <span
-                className={`px-2 py-0.5 rounded-full font-medium text-[11px] ${
+                className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${
                   direction === "push"
-                    ? "bg-rose-500/15 text-rose-600"
+                    ? "bg-rose-500/12 text-rose-600"
                     : direction === "backup_only"
-                      ? "bg-emerald-500/15 text-emerald-600"
-                      : "bg-blue-500/15 text-blue-600"
+                      ? "bg-emerald-500/12 text-emerald-600"
+                      : "bg-[var(--accent)]/12 text-[var(--accent)]"
                 }`}
               >
-                {direction === "push"
-                  ? "L3 高危 · 推送覆盖云端"
-                  : direction === "backup_only"
-                    ? "安全只读归档 · 不覆盖任何库"
-                    : "拉取覆盖本地 · 覆盖前自动快照"}
+                {direction === "push" ? (
+                  <>
+                    <ArrowLeft className="w-3 h-3" /> Push 覆盖云端
+                  </>
+                ) : direction === "backup_only" ? (
+                  <>
+                    <ArrowRight className="w-3 h-3" /> 只读流式归档
+                  </>
+                ) : (
+                  <>
+                    <ArrowRight className="w-3 h-3" /> Pull 同步本地
+                  </>
+                )}
               </span>
-              <span className="font-mono text-[11.5px] text-[var(--text-secondary)]">
-                {direction === "push"
-                  ? `本地 (${profile.sync.local_pg_container}) ──→ 云端 ${profile.name} (${profile.sync.remote_pg_container})`
-                  : direction === "backup_only"
-                    ? `云端 ${profile.name} (${profile.sync.remote_pg_container}) ──→ 本地 snapshots/`
-                    : `云端 ${profile.name} (${profile.sync.remote_pg_container}) ──→ 本地 (${profile.sync.local_pg_container})`}
+              <div
+                className={`h-[3px] w-full rounded-full ${
+                  direction === "push" ? "sync-beam-reverse" : "sync-beam"
+                }`}
+              />
+              <span className="text-[10.5px] text-[var(--text-muted)]">
+                独立 SSH 专用管道
               </span>
             </div>
-            <p className="text-[11.5px] text-[var(--text-muted)]">
-              传输通道：独立 SSH 专用会话（不阻塞业务隧道）· 容器原生 pg_dump / neo4j-admin 流式管道
-            </p>
+
+            {/* Local Node */}
+            <div className="liquid-glass rounded-xl p-3.5 flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/12 text-emerald-600 flex items-center justify-center shrink-0">
+                {direction === "backup_only" ? (
+                  <Archive className="w-5 h-5" />
+                ) : (
+                  <Laptop className="w-5 h-5" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="text-[11px] text-[var(--text-muted)] font-medium">
+                  {direction === "backup_only" ? "本地归档目录" : "本地 Docker 容器"}
+                </div>
+                <div className="font-mono text-[12.5px] font-semibold truncate mt-0.5">
+                  {direction === "backup_only"
+                    ? "snapshots/"
+                    : profile.sync.local_pg_container}
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div className="flex items-center justify-between">
-            {isRunning ? (
-              <button
-                onClick={onCancelSync}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-medium bg-rose-600 text-white hover:bg-rose-700 transition cursor-pointer"
-              >
-                <StopCircle className="w-4 h-4" />
-                取消同步并善后
-              </button>
-            ) : (
-              <button
-                onClick={() => {
-                  if (!pg && !neo4j && !redis) {
-                    onToast("请至少选择一个数据库", true);
-                    return;
-                  }
-                  if (direction === "backup_only") {
-                    onStartSync(profile.id, direction, pg, neo4j, redis);
-                  } else {
-                    setConfirmSync(true);
-                  }
-                }}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
-              >
-                {direction === "pull"
-                  ? "开始 Pull 拉取"
-                  : direction === "push"
-                    ? "开始 Push 推送"
-                    : "立即只读备份"}
-              </button>
-            )}
-            <span className="font-mono text-[11px] px-2 py-1 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
-              每日自动只读备份：{profile.sync.daily_readonly_backup ? "已开启" : "未开启"}
+          {/* Action Bar */}
+          <div className="flex items-center justify-between pt-1">
+            <div className="flex items-center gap-3">
+              {isRunning ? (
+                <button
+                  onClick={onCancelSync}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium bg-rose-600 text-white hover:bg-rose-700 transition cursor-pointer shadow-sm"
+                >
+                  <StopCircle className="w-4 h-4" />
+                  取消同步并善后
+                </button>
+              ) : (
+                <button
+                  onClick={() => {
+                    if (!pg && !neo4j && !redis) {
+                      onToast("请至少选择一个数据库", true);
+                      return;
+                    }
+                    if (direction === "backup_only") {
+                      onStartSync(profile.id, direction, pg, neo4j, redis);
+                    } else {
+                      setConfirmSync(true);
+                    }
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium transition cursor-pointer shadow-sm ${
+                    direction === "push"
+                      ? "bg-rose-600 text-white hover:bg-rose-700"
+                      : "bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90"
+                  }`}
+                >
+                  {direction === "pull"
+                    ? "开始 Pull 拉取"
+                    : direction === "push"
+                      ? "开始 Push 推送"
+                      : "立即只读备份"}
+                </button>
+              )}
+              <span className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)]">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                覆盖前自动快照 · 异常自动清理
+              </span>
+            </div>
+
+            <span className="font-mono text-[11px] px-2.5 py-1 rounded-lg nordic-subtle text-[var(--text-muted)]">
+              每日只读备份：{profile.sync.daily_readonly_backup ? "已开启" : "未开启"}
             </span>
           </div>
-        </div>
+        </SpotlightCard>
       )}
 
       {progress && (
-        <div className="nordic-card rounded-2xl p-4 space-y-2.5">
+        <SpotlightCard className="p-4 space-y-2.5">
           <div className="flex items-center justify-between text-[12.5px]">
             <div className="flex items-center gap-2">
               <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--accent)]/15 text-[var(--accent)]">
                 {progress.stage}
               </span>
               <span className="font-semibold tabular-nums">
-                {Math.round(progress.percent * 100)}%
+                <NumberFlow value={Math.round(progress.percent * 100)} suffix="%" />
               </span>
               <span className="text-[var(--text-secondary)]">{progress.message}</span>
             </div>
@@ -225,12 +301,13 @@ export const SyncView: React.FC<SyncViewProps> = ({
             </span>
           </div>
           <div className="h-2 w-full rounded-full bg-[var(--subtle)] overflow-hidden">
-            <div
-              className="h-full rounded-full bg-[var(--accent)] transition-all duration-300"
-              style={{ width: `${Math.min(100, Math.max(0, progress.percent * 100))}%` }}
+            <motion.div
+              className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-emerald-500"
+              animate={{ width: `${Math.min(100, Math.max(0, progress.percent * 100))}%` }}
+              transition={{ type: "spring", stiffness: 200, damping: 28 }}
             />
           </div>
-        </div>
+        </SpotlightCard>
       )}
 
       {/* Local Snapshots */}

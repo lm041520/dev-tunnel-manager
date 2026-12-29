@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { AnimatePresence, motion } from "motion/react";
+import NumberFlow from "@number-flow/react";
 import {
   LayoutGrid,
   Layers,
@@ -296,25 +298,36 @@ export const App: React.FC = () => {
     return (
       <button
         onClick={() => setActiveTab(id)}
-        className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] transition cursor-pointer ${
+        className={`relative w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] transition-colors cursor-pointer ${
           active
-            ? "bg-[var(--card)] text-[var(--text-primary)] font-medium shadow-xs"
-            : "text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/5"
+            ? "text-[var(--text-primary)] font-medium"
+            : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-black/[0.03] dark:hover:bg-white/[0.04]"
         }`}
       >
-        <span className="flex items-center gap-2.5">
-          <Icon className={`w-4 h-4 ${active ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]"}`} />
+        {active && (
+          <motion.span
+            layoutId="sidebar-active-pill"
+            transition={{ type: "spring", stiffness: 460, damping: 34 }}
+            className="absolute inset-0 rounded-xl liquid-glass"
+          />
+        )}
+        <span className="relative z-10 flex items-center gap-2.5">
+          <Icon
+            className={`w-4 h-4 transition-colors ${
+              active ? "text-[var(--accent)]" : "text-[var(--text-muted)]"
+            }`}
+          />
           {label}
         </span>
         {badge !== undefined && (
           <span
-            className={`font-mono text-[11px] font-semibold ${
+            className={`relative z-10 font-mono text-[11px] font-semibold px-1.5 py-0.2 rounded-md ${
               id === "overview" && badge > 0
-                ? "text-emerald-600"
+                ? "text-emerald-600 bg-emerald-500/12"
                 : "text-[var(--text-muted)]"
             }`}
           >
-            {badge}
+            <NumberFlow value={badge} />
           </span>
         )}
       </button>
@@ -322,11 +335,11 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="h-screen w-screen rounded-[14px] overflow-hidden border border-[var(--border-strong)] bg-[var(--canvas)] flex flex-col shadow-2xl">
-      {/* Custom Nordic Titlebar */}
+    <div className="h-screen w-screen rounded-[14px] overflow-hidden border border-[var(--border-strong)] ambient-canvas flex flex-col shadow-2xl">
+      {/* Custom Liquid Glass Titlebar */}
       <header
         data-tauri-drag-region
-        className="h-11 px-3.5 flex items-center justify-between border-b border-[var(--border)] bg-[var(--sidebar)]/80 shrink-0"
+        className="h-12 px-4 flex items-center justify-between border-b border-[var(--border)] liquid-sidebar shrink-0"
       >
         <div className="flex items-center gap-2.5" data-tauri-drag-region>
           <div className="w-6 h-6 rounded-lg bg-[var(--accent)] text-white flex items-center justify-center shadow-xs">
@@ -408,8 +421,8 @@ export const App: React.FC = () => {
 
       {/* Main Body */}
       <div className="flex flex-1 min-h-0">
-        {/* Frosted Warm-Stone Sidebar */}
-        <aside className="w-[214px] shrink-0 bg-[var(--sidebar)] border-r border-[var(--border)] p-3 flex flex-col justify-between">
+        {/* Frosted Liquid Glass Sidebar */}
+        <aside className="w-[220px] shrink-0 liquid-sidebar border-r border-[var(--border)] p-3.5 flex flex-col justify-between">
           <div className="space-y-4">
             <div className="space-y-1">
               <div className="px-3 text-[11px] font-medium text-[var(--text-muted)] mb-1">
@@ -432,9 +445,9 @@ export const App: React.FC = () => {
 
           <div className="space-y-2.5">
             {/* Compact Cloud RAM Widget */}
-            <div className="nordic-card rounded-xl p-3 space-y-1.5">
+            <div className="liquid-glass rounded-2xl p-3.5 space-y-2">
               <div className="flex items-center justify-between text-[11.5px]">
-                <span className="text-[var(--text-secondary)]">云端底座内存</span>
+                <span className="text-[var(--text-secondary)] font-medium">云端底座内存</span>
                 <span
                   className={`font-mono font-semibold ${
                     memPct >= 85
@@ -444,7 +457,11 @@ export const App: React.FC = () => {
                         : "text-emerald-600"
                   }`}
                 >
-                  {memPct.toFixed(1)}%
+                  <NumberFlow
+                    value={Number(memPct.toFixed(1))}
+                    format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }}
+                    suffix="%"
+                  />
                 </span>
               </div>
               <div className="h-1.5 rounded-full bg-[var(--subtle)] overflow-hidden">
@@ -513,8 +530,17 @@ export const App: React.FC = () => {
           </div>
         </aside>
 
-        {/* Main Content Area */}
+        {/* Main Content Area with Smooth Spring View Transitions */}
         <main className="flex-1 min-w-0 p-6 overflow-y-auto">
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 7 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: "easeOut" }}
+              className={activeTab === "agent" ? "h-full" : ""}
+            >
           {activeTab === "overview" && (
             <OverviewView
               profile={activeProfile}
@@ -763,6 +789,8 @@ export const App: React.FC = () => {
               }}
             />
           )}
+            </motion.div>
+          </AnimatePresence>
         </main>
       </div>
 
@@ -1088,23 +1116,31 @@ export const App: React.FC = () => {
         </div>
       </Modal>
 
-      {/* Floating Bottom-Right Auto-Dismiss Toast */}
-      {toast && (
-        <div className="fixed bottom-4 right-4 z-[60] nordic-card rounded-xl px-3.5 py-2.5 flex items-center gap-2 text-[12.5px] shadow-xl max-w-[460px]">
-          {toast.isError ? (
-            <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
-          ) : (
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-          )}
-          <span className="truncate">{toast.msg}</span>
-          <button
-            onClick={() => setToast(null)}
-            className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+      {/* Floating Bottom-Right Auto-Dismiss Liquid Glass Toast */}
+      <AnimatePresence>
+        {toast && (
+          <motion.div
+            initial={{ opacity: 0, y: 14, scale: 0.96 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 10, scale: 0.96 }}
+            transition={{ type: "spring", stiffness: 460, damping: 32 }}
+            className="fixed bottom-4 right-4 z-[60] liquid-glass rounded-xl px-4 py-2.5 flex items-center gap-2.5 text-[12.5px] shadow-xl max-w-[460px]"
           >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+            {toast.isError ? (
+              <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+            )}
+            <span className="truncate">{toast.msg}</span>
+            <button
+              onClick={() => setToast(null)}
+              className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import NumberFlow from "@number-flow/react";
 import {
   Lock,
   LockOpen,
@@ -12,6 +13,7 @@ import {
   Cloud,
   Laptop,
   FileSearch,
+  TerminalSquare,
 } from "lucide-react";
 import type {
   DbKind,
@@ -22,6 +24,7 @@ import type {
   ServerProfile,
 } from "../types";
 import { Modal } from "../components/Modal";
+import { SpringSegmented } from "../components/SpringSegmented";
 import { toCsv } from "../lib/format";
 
 interface DataQueryViewProps {
@@ -156,36 +159,31 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
         </button>
       </div>
 
-      {/* DB Switcher & External Tools Bar */}
-      <div className="nordic-card rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5">
-          {(["postgres", "redis", "neo4j"] as DbKind[]).map((k) => (
-            <button
-              key={k}
-              onClick={() => switchKind(k)}
-              className={`px-3.5 py-1.5 rounded-xl text-[12.5px] font-medium transition cursor-pointer ${
-                dbKind === k
-                  ? "bg-[var(--primary-bg)] text-[var(--primary-fg)]"
-                  : "text-[var(--text-secondary)] hover:bg-[var(--subtle)]"
-              }`}
-            >
-              {k === "postgres" ? "PostgreSQL" : k === "redis" ? "Redis" : "Neo4j"}
-            </button>
-          ))}
-        </div>
+      {/* Liquid Glass DB Switcher & External Tools Bar */}
+      <div className="liquid-glass rounded-2xl p-2.5 flex flex-wrap items-center justify-between gap-3">
+        <SpringSegmented
+          id="db-kind"
+          value={dbKind}
+          onChange={switchKind}
+          options={[
+            { value: "postgres", label: "PostgreSQL" },
+            { value: "redis", label: "Redis" },
+            { value: "neo4j", label: "Neo4j" },
+          ]}
+        />
 
         {profile && (
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5">
             <button
               onClick={copyConnUrl}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--subtle)] transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--hover)] transition cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" />
               复制连接串
             </button>
             <button
               onClick={() => onLaunchClient(profile.id, dbKind)}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer font-medium"
             >
               <ExternalLink className="w-3.5 h-3.5" />
               {dbKind === "neo4j"
@@ -215,7 +213,7 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
           <button
             key={s.id}
             onClick={() => setQuery(s.query)}
-            className="nordic-card px-2.5 py-1 rounded-lg text-[var(--text-primary)] hover:border-[var(--border-strong)] transition cursor-pointer"
+            className="liquid-glass px-3 py-1 rounded-full text-[var(--text-primary)] hover:border-[var(--border-strong)] transition cursor-pointer"
           >
             {s.name}
           </button>
@@ -231,15 +229,32 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
             });
             onToast("已收藏当前查询语句");
           }}
-          className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer"
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer font-medium"
         >
           <Plus className="w-3.5 h-3.5" />
           收藏当前语句
         </button>
       </div>
 
-      {/* Query Editor Card */}
-      <div className="nordic-card rounded-2xl p-4 space-y-3">
+      {/* Studio IDE Dark Console Card */}
+      <div className="editor-surface rounded-2xl overflow-hidden">
+        <div className="px-4 py-2.5 border-b border-white/10 flex items-center justify-between text-[11.5px] text-zinc-400">
+          <div className="flex items-center gap-2">
+            <TerminalSquare className="w-3.5 h-3.5 text-indigo-400" />
+            <span className="font-mono font-medium text-zinc-200">
+              {dbKind === "postgres"
+                ? "PostgreSQL · SQL Console"
+                : dbKind === "redis"
+                  ? "Redis · Command Console"
+                  : "Neo4j · Cypher Console"}
+            </span>
+            <span className="px-2 py-0.2 rounded-full bg-white/8 text-[10.5px] text-zinc-300">
+              {readOnlyLock ? "READ-ONLY" : "READ/WRITE"}
+            </span>
+          </div>
+          <span className="font-mono text-[11px] text-zinc-500">Ctrl + Enter 执行</span>
+        </div>
+
         <textarea
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -248,19 +263,21 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
               onRunQuery(profile.id, dbKind, query, !readOnlyLock);
             }
           }}
-          rows={4}
-          className="w-full p-3 rounded-xl nordic-subtle font-mono text-[12.5px] leading-relaxed outline-none focus:ring-2 focus:ring-[var(--accent)]/25 resize-y select-text"
+          rows={5}
+          spellCheck={false}
+          className="w-full p-4 bg-transparent font-mono text-[13px] leading-relaxed text-zinc-100 outline-none resize-y select-text placeholder:text-zinc-500"
         />
-        <div className="flex items-center justify-between">
-          <span className="text-[12px] text-[var(--text-muted)]">
+
+        <div className="px-4 py-2.5 border-t border-white/10 bg-white/[0.02] flex items-center justify-between">
+          <span className="text-[11.5px] text-zinc-400">
             {readOnlyLock
-              ? "只读保护生效中（Ctrl+Enter 快捷执行）"
-              : "已解锁写操作，请谨慎执行（Ctrl+Enter）"}
+              ? "会话级只读保护已启用，拦截一切写/删语句"
+              : "已解锁写操作，请确认目标库后谨慎执行"}
           </span>
           <button
             disabled={!profile || isLoading}
             onClick={() => profile && onRunQuery(profile.id, dbKind, query, !readOnlyLock)}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-medium bg-indigo-500 text-white hover:bg-indigo-400 disabled:opacity-50 transition cursor-pointer shadow-sm"
           >
             <Play className="w-3.5 h-3.5" />
             {isLoading ? "查询中..." : "执行查询"}
@@ -315,7 +332,8 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
             <div className="flex items-center gap-2">
               <span className="font-semibold">查询结果</span>
               <span className="font-mono px-2 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
-                {queryResult.rows.length} 行 · {queryResult.elapsed_ms} ms
+                <NumberFlow value={queryResult.rows.length} /> 行 ·{" "}
+                <NumberFlow value={queryResult.elapsed_ms} suffix=" ms" />
               </span>
               {queryResult.truncated && (
                 <span className="px-2 py-0.5 rounded-full bg-amber-500/12 text-amber-600">

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import type { ContainerInfo, DockerDiskUsage, DockerOp } from "../types";
 import { Modal } from "../components/Modal";
+import { SpotlightCard } from "../components/SpotlightCard";
 
 interface DockerViewProps {
   profileId?: string;
@@ -63,34 +64,34 @@ export const DockerView: React.FC<DockerViewProps> = ({
       </div>
 
       {dockerDisk && (
-        <div className="grid grid-cols-3 gap-3.5">
-          <div className="nordic-card rounded-2xl p-4">
-            <div className="text-[12px] text-[var(--text-secondary)]">镜像占用</div>
-            <div className="text-[18px] font-semibold mt-1 font-mono">
+        <div className="grid grid-cols-3 gap-4">
+          <SpotlightCard className="p-4" spotlightColor="rgba(79, 108, 245, 0.11)" hoverLift>
+            <div className="text-[12px] text-[var(--text-secondary)] font-medium">镜像占用</div>
+            <div className="text-[20px] font-semibold mt-1 font-mono">
               {dockerDisk.images_size}
             </div>
             <div className="text-[11.5px] text-amber-600 mt-1">
               可回收：{dockerDisk.images_reclaimable}
             </div>
-          </div>
-          <div className="nordic-card rounded-2xl p-4">
-            <div className="text-[12px] text-[var(--text-secondary)]">构建缓存</div>
-            <div className="text-[18px] font-semibold mt-1 font-mono">
+          </SpotlightCard>
+          <SpotlightCard className="p-4" spotlightColor="rgba(245, 158, 11, 0.11)" hoverLift>
+            <div className="text-[12px] text-[var(--text-secondary)] font-medium">构建缓存</div>
+            <div className="text-[20px] font-semibold mt-1 font-mono">
               {dockerDisk.build_cache_size}
             </div>
             <div className="text-[11.5px] text-amber-600 mt-1">
               可回收：{dockerDisk.build_cache_reclaimable}
             </div>
-          </div>
-          <div className="nordic-card rounded-2xl p-4">
-            <div className="text-[12px] text-[var(--text-secondary)]">容器读写层</div>
-            <div className="text-[18px] font-semibold mt-1 font-mono">
+          </SpotlightCard>
+          <SpotlightCard className="p-4" spotlightColor="rgba(16, 185, 129, 0.11)" hoverLift>
+            <div className="text-[12px] text-[var(--text-secondary)] font-medium">容器读写层</div>
+            <div className="text-[20px] font-semibold mt-1 font-mono">
               {dockerDisk.containers_size}
             </div>
             <div className="text-[11.5px] text-emerald-600 mt-1">
               安全清理绝不触碰 Volumes
             </div>
-          </div>
+          </SpotlightCard>
         </div>
       )}
 

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { motion } from "motion/react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -12,6 +13,7 @@ import {
 } from "lucide-react";
 import type { AgentChatMessage, AgentConfig } from "../types";
 import { Modal } from "../components/Modal";
+import { SpotlightCard } from "../components/SpotlightCard";
 
 interface AgentViewProps {
   agentConfig: AgentConfig;
@@ -136,15 +138,16 @@ export const AgentView: React.FC<AgentViewProps> = ({
                 点击下方快捷指令，或直接输入自然语言问题
               </p>
             </div>
-            <div className="grid grid-cols-2 gap-2.5 max-w-[600px] w-full pt-1">
+            <div className="grid grid-cols-2 gap-3 max-w-[620px] w-full pt-2">
               {QUICK_PROMPTS.map((prompt) => (
-                <button
-                  key={prompt}
-                  onClick={() => onSend(activeProfileId, prompt)}
-                  className="nordic-subtle text-left px-3.5 py-2.5 rounded-xl text-[12.5px] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--hover)] transition cursor-pointer"
-                >
-                  {prompt}
-                </button>
+                <SpotlightCard key={prompt} hoverLift className="p-0">
+                  <button
+                    onClick={() => onSend(activeProfileId, prompt)}
+                    className="w-full h-full text-left px-4 py-3 text-[12.5px] text-[var(--text-primary)] cursor-pointer leading-relaxed"
+                  >
+                    {prompt}
+                  </button>
+                </SpotlightCard>
               ))}
             </div>
           </div>
@@ -153,17 +156,25 @@ export const AgentView: React.FC<AgentViewProps> = ({
             {messages.map((msg) => {
               if (msg.role === "user") {
                 return (
-                  <div key={msg.id} className="flex justify-end">
-                    <div className="max-w-[75%] px-4 py-2.5 rounded-2xl rounded-br-md bg-[var(--primary-bg)] text-[var(--primary-fg)] text-[13.5px] leading-relaxed">
+                  <motion.div
+                    key={msg.id}
+                    initial={{ opacity: 0, y: 8 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                    className="flex justify-end"
+                  >
+                    <div className="max-w-[75%] px-4 py-2.5 rounded-2xl rounded-br-md bg-[var(--primary-bg)] text-[var(--primary-fg)] text-[13.5px] leading-relaxed shadow-sm">
                       {msg.content}
                     </div>
-                  </div>
+                  </motion.div>
                 );
               }
               if (msg.role === "tool") {
                 return (
-                  <details
+                  <motion.details
                     key={msg.id}
+                    initial={{ opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
                     className="max-w-[85%] nordic-subtle rounded-xl px-3.5 py-2 text-[12px]"
                   >
                     <summary className="flex items-center gap-1.5 font-mono text-[var(--text-primary)] cursor-pointer select-none">
@@ -176,15 +187,21 @@ export const AgentView: React.FC<AgentViewProps> = ({
                     <pre className="mt-2 font-mono text-[11.5px] text-[var(--text-secondary)] whitespace-pre-wrap break-all overflow-x-auto">
                       {msg.content}
                     </pre>
-                  </details>
+                  </motion.details>
                 );
               }
               return (
-                <div key={msg.id} className="flex justify-start">
-                  <div className="max-w-[86%] px-4 py-3 rounded-2xl rounded-bl-md nordic-subtle agent-md">
+                <motion.div
+                  key={msg.id}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ type: "spring", stiffness: 420, damping: 32 }}
+                  className="flex justify-start"
+                >
+                  <div className="max-w-[86%] px-4 py-3 rounded-2xl rounded-bl-md liquid-glass agent-md">
                     <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
                   </div>
-                </div>
+                </motion.div>
               );
             })}
             {busy && (

@@ -2,43 +2,53 @@
 
 @layer base {
   :root {
-    --canvas: #f5f4f0;
-    --sidebar: #ebeae5;
-    --card: #ffffff;
-    --subtle: #f0efea;
-    --hover: #f2f1ec;
-    --border: rgba(24, 24, 27, 0.08);
-    --border-strong: rgba(24, 24, 27, 0.16);
-    --text-primary: #18181b;
-    --text-secondary: #57575f;
-    --text-muted: #8e8e98;
-    --primary-bg: #18181b;
+    --canvas: #f2f1ed;
+    --sidebar: rgba(244, 243, 239, 0.72);
+    --card: rgba(255, 255, 255, 0.78);
+    --card-solid: #ffffff;
+    --subtle: rgba(24, 24, 27, 0.045);
+    --hover: rgba(24, 24, 27, 0.06);
+    --border: rgba(24, 24, 27, 0.075);
+    --border-strong: rgba(24, 24, 27, 0.14);
+    --specular: rgba(255, 255, 255, 0.92);
+    --text-primary: #141417;
+    --text-secondary: #52525b;
+    --text-muted: #8a8a96;
+    --primary-bg: #141417;
     --primary-fg: #fafaf9;
     --accent: #4f6cf5;
     --success: #10b981;
     --warning: #d97706;
     --danger: #e11d48;
-    --card-shadow: 0 3px 14px rgba(24, 24, 27, 0.05), 0 1px 2px rgba(24, 24, 27, 0.03);
+    --glass-shadow:
+      0 1px 1px rgba(20, 20, 23, 0.03),
+      0 8px 24px -4px rgba(20, 20, 23, 0.06),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.9);
   }
 
   .dark {
-    --canvas: #121215;
-    --sidebar: #17171b;
-    --card: #1d1d22;
-    --subtle: #24242b;
-    --hover: #282830;
-    --border: rgba(255, 255, 255, 0.08);
+    --canvas: #0d0d11;
+    --sidebar: rgba(20, 20, 26, 0.72);
+    --card: rgba(28, 28, 36, 0.72);
+    --card-solid: #1c1c24;
+    --subtle: rgba(255, 255, 255, 0.055);
+    --hover: rgba(255, 255, 255, 0.085);
+    --border: rgba(255, 255, 255, 0.085);
     --border-strong: rgba(255, 255, 255, 0.16);
-    --text-primary: #f4f4f6;
+    --specular: rgba(255, 255, 255, 0.14);
+    --text-primary: #f5f5f7;
     --text-secondary: #a1a1aa;
     --text-muted: #71717a;
-    --primary-bg: #f4f4f6;
-    --primary-fg: #18181b;
-    --accent: #6b85ff;
+    --primary-bg: #f5f5f7;
+    --primary-fg: #141417;
+    --accent: #748dff;
     --success: #34d399;
     --warning: #fbbf24;
     --danger: #fb7185;
-    --card-shadow: 0 4px 18px rgba(0, 0, 0, 0.32);
+    --glass-shadow:
+      0 1px 1px rgba(0, 0, 0, 0.25),
+      0 12px 32px -6px rgba(0, 0, 0, 0.45),
+      inset 0 1px 0 0 rgba(255, 255, 255, 0.12);
   }
 
   html,
@@ -47,16 +57,49 @@
     height: 100%;
     margin: 0;
     padding: 0;
-    font-family: "Segoe UI", "Microsoft YaHei UI", -apple-system, BlinkMacSystemFont, sans-serif;
+    font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     color: var(--text-primary);
   }
 }
 
+/* Soft ambient studio mesh so Liquid Glass surfaces genuinely refract light */
+.ambient-canvas {
+  background-color: var(--canvas);
+  background-image:
+    radial-gradient(620px circle at 12% 8%, rgba(79, 108, 245, 0.09), transparent 60%),
+    radial-gradient(520px circle at 88% 12%, rgba(16, 185, 129, 0.075), transparent 58%),
+    radial-gradient(600px circle at 76% 88%, rgba(245, 158, 11, 0.06), transparent 62%);
+}
+
+.dark .ambient-canvas {
+  background-image:
+    radial-gradient(640px circle at 14% 10%, rgba(99, 102, 241, 0.16), transparent 60%),
+    radial-gradient(520px circle at 88% 14%, rgba(16, 185, 129, 0.11), transparent 58%),
+    radial-gradient(560px circle at 75% 90%, rgba(139, 92, 246, 0.1), transparent 62%);
+}
+
+/* Liquid Glass optical surface (inspired by liquid-glass-react) */
+.liquid-glass {
+  background: var(--card);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid var(--border);
+  box-shadow: var(--glass-shadow);
+}
+
+.liquid-sidebar {
+  background: var(--sidebar);
+  backdrop-filter: blur(24px) saturate(150%);
+  -webkit-backdrop-filter: blur(24px) saturate(150%);
+}
+
 .nordic-card {
   background: var(--card);
+  backdrop-filter: blur(18px) saturate(150%);
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
   border: 1px solid var(--border);
-  box-shadow: var(--card-shadow);
+  box-shadow: var(--glass-shadow);
 }
 
 .nordic-subtle {
@@ -64,7 +107,37 @@
   border: 1px solid var(--border);
 }
 
-/* Custom sleek scrollbars */
+/* Crisp IDE-grade query editor surface */
+.editor-surface {
+  background: #181920;
+  color: #e4e4ec;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px -8px rgba(0, 0, 0, 0.25);
+}
+
+/* Animated flowing beam for Sync visualization */
+@keyframes flow-beam {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+.sync-beam {
+  background: linear-gradient(90deg, transparent, var(--accent), #10b981, transparent);
+  background-size: 200% 100%;
+  animation: flow-beam 2.2s linear infinite;
+}
+
+.sync-beam-reverse {
+  background: linear-gradient(270deg, transparent, #e11d48, #f59e0b, transparent);
+  background-size: 200% 100%;
+  animation: flow-beam 2.2s linear infinite reverse;
+}
+
+/* Sleek scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -73,11 +146,11 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(140, 140, 150, 0.28);
+  background: rgba(140, 140, 150, 0.26);
   border-radius: 999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(140, 140, 150, 0.45);
+  background: rgba(140, 140, 150, 0.48);
 }
 
 /* Markdown styling for Ops Agent */
@@ -118,40 +191,41 @@
 .agent-md code {
   font-family: "Cascadia Code", Consolas, monospace;
   font-size: 12px;
-  padding: 0.12rem 0.36rem;
-  border-radius: 5px;
-  background: var(--card);
+  padding: 0.12rem 0.38rem;
+  border-radius: 6px;
+  background: var(--card-solid);
   border: 1px solid var(--border);
   color: var(--accent);
 }
 .agent-md pre {
-  margin: 0.5rem 0;
-  padding: 0.75rem 0.9rem;
-  border-radius: 10px;
-  background: var(--card);
-  border: 1px solid var(--border);
+  margin: 0.55rem 0;
+  padding: 0.8rem 0.95rem;
+  border-radius: 12px;
+  background: #181920;
+  color: #e4e4ec;
+  border: 1px solid rgba(255, 255, 255, 0.08);
   overflow-x: auto;
 }
 .agent-md pre code {
   padding: 0;
   border: none;
   background: transparent;
-  color: var(--text-primary);
+  color: #e4e4ec;
 }
 .agent-md table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.5rem 0;
+  margin: 0.55rem 0;
   font-size: 12.5px;
 }
 .agent-md th,
 .agent-md td {
   border: 1px solid var(--border-strong);
-  padding: 0.35rem 0.6rem;
+  padding: 0.38rem 0.65rem;
   text-align: left;
 }
 .agent-md th {
-  background: var(--card);
+  background: var(--subtle);
   font-weight: 600;
 }
 .agent-md blockquote {
