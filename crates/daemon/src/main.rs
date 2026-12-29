@@ -121,6 +121,12 @@ fn main() -> Result<()> {
                                 TrayAction::StopAllTunnels => {
                                     let _ = bg_facade.handle_request(IpcRequest::StopAllTunnels).await;
                                 }
+                                TrayAction::SystemWake => {
+                                    let wake_facade = bg_facade.clone();
+                                    tokio::spawn(async move {
+                                        wake_facade.trigger_fast_reconnect().await;
+                                    });
+                                }
                                 TrayAction::Shutdown => {
                                     bg_shutdown.cancel();
                                     break;

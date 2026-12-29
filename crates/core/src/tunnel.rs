@@ -25,6 +25,8 @@ struct TunnelCounters {
     tx_rate_bps: AtomicU64,
     rx_rate_bps: AtomicU64,
     reconnect_count: AtomicU32,
+    idle_secs: AtomicU64,
+    idle_reminded: std::sync::atomic::AtomicBool,
 }
 
 impl TunnelCounters {
@@ -36,6 +38,8 @@ impl TunnelCounters {
             tx_rate_bps: AtomicU64::new(0),
             rx_rate_bps: AtomicU64::new(0),
             reconnect_count: AtomicU32::new(0),
+            idle_secs: AtomicU64::new(0),
+            idle_reminded: std::sync::atomic::AtomicBool::new(false),
         })
     }
 }
@@ -117,8 +121,15 @@ impl TunnelManager {
         );
         let _ = events_tx.send(IpcEvent::TunnelStatusChanged(initial_status));
 
-        // Spawn lightweight 1s throughput rate sampler while the tunnel is active.
-        spawn_rate_sampler(counters.clone(), status.clone(), events_tx.clone(), cancel.clone());
+        // Spawn lightweight 1s throughput rate & idle reminder sampler while the tunnel is active.
+        spawn_rate_sampler(
+            counters.clone(),
+            status.clone(),
+            rule.linked_container.clone(),
+            rule.idle_remind_mins,
+            events_tx.clone(),
+            cancel.clone(),
+        );
 
         match rule.mode {
             ForwardMode::Local | ForwardMode::DynamicSocks5 => {
@@ -205,6 +216,8 @@ impl Default for TunnelManager {
 fn spawn_rate_sampler(
     counters: Arc<TunnelCounters>,
     status: Arc<RwLock<TunnelRuntimeStatus>>,
+    linked_container: Option<String>,
+    idle_remind_mins: Option<u32>,
     events_tx: broadcast::Sender<IpcEvent>,
     cancel: CancellationToken,
 ) {
@@ -227,9 +240,30 @@ fn spawn_rate_sampler(
                     counters.tx_rate_bps.store(tx_rate, Ordering::Relaxed);
                     counters.rx_rate_bps.store(rx_rate, Ordering::Relaxed);
 
+                    let active_conns = counters.active_connections.load(Ordering::Relaxed);
+                    if tx_rate > 0 || rx_rate > 0 || active_conns > 0 {
+                        counters.idle_secs.store(0, Ordering::Relaxed);
+                        counters.idle_reminded.store(false, Ordering::Relaxed);
+                    } else if let (Some(cname), Some(mins)) = (&linked_container, idle_remind_mins) {
+                        let st_guard = status.read().await;
+                        if matches!(st_guard.state, TunnelState::Connected) {
+                            let idle = counters.idle_secs.fetch_add(1, Ordering::Relaxed) + 1;
+                            if idle >= (mins as u64) * 60
+                                && !counters.idle_reminded.swap(true, Ordering::Relaxed)
+                            {
+                                let _ = events_tx.send(IpcEvent::IdleContainerReminder {
+                                    profile_id: st_guard.profile_id.clone(),
+                                    tunnel_id: st_guard.tunnel_id.clone(),
+                                    container_name: cname.clone(),
+                                    idle_mins: mins,
+                                });
+                            }
+                        }
+                    }
+
                     if tx_rate > 0 || rx_rate > 0 {
                         let mut st = status.read().await.clone();
-                        st.active_connections = counters.active_connections.load(Ordering::Relaxed);
+                        st.active_connections = active_conns;
                         st.bytes_tx = cur_tx;
                         st.bytes_rx = cur_rx;
                         st.tx_rate_bps = tx_rate;

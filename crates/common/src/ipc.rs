@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::UiConfig;
+use crate::config::{ServerProfile, TunnelRule, UiConfig};
 use crate::models::{
     ConnectionTestResult, ContainerInfo, DiagnosticLogEntry, DockerDiskUsage, FullSnapshot,
     PendingPrompt, PortConflict, PreflightReport, ServerMetrics, TunnelRuntimeStatus,
@@ -83,6 +83,20 @@ pub enum IpcRequest {
     },
     UpdateUiConfig {
         ui: UiConfig,
+    },
+    UpsertProfile {
+        profile: ServerProfile,
+    },
+    DeleteProfile {
+        profile_id: String,
+    },
+    UpsertTunnel {
+        profile_id: String,
+        rule: TunnelRule,
+    },
+    DeleteTunnel {
+        profile_id: String,
+        tunnel_id: String,
     },
     DockerAction {
         profile_id: String,

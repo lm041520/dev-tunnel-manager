@@ -1,4 +1,6 @@
-use dtm_common::config::{ForwardMode, ThemeMode, UiLanguage};
+use std::time::{Duration, Instant};
+
+use dtm_common::config::{AuthMethod, ForwardMode, ServerProfile, ServiceKind, ThemeMode, TunnelRule, UiLanguage};
 use dtm_common::ipc::{DockerOp, IpcEvent, IpcRequest, IpcResponse};
 use dtm_common::models::{
     DiagnosticLevel, DockerDiskUsage, FullSnapshot, PreflightReport, PromptKind, TunnelState,
@@ -28,11 +30,40 @@ enum ActiveTab {
     Agent,
 }
 
+struct ToastNotice {
+    message: String,
+    is_error: bool,
+    created_at: Instant,
+}
+
+#[derive(Default)]
+struct ProfileFormState {
+    id: String,
+    name: String,
+    host: String,
+    ssh_port: String,
+    username: String,
+    key_path: String,
+}
+
+#[derive(Default)]
+struct TunnelFormState {
+    profile_id: String,
+    id: String,
+    name: String,
+    mode: ForwardMode,
+    service: ServiceKind,
+    local_port: String,
+    remote_port: String,
+    linked_container: String,
+    auto_wake_container: bool,
+}
+
 pub struct DtmGuiApp {
     ipc: IpcClientHandle,
     connected: bool,
     daemon_version: Option<String>,
-    toast: Option<(String, bool)>,
+    toast: Option<ToastNotice>,
     active_tab: ActiveTab,
     selected_profile_id: Option<String>,
     snapshot: FullSnapshot,
@@ -44,6 +75,8 @@ pub struct DtmGuiApp {
     docker_disk: Option<DockerDiskUsage>,
     container_logs_modal: Option<(String, String)>,
     confirm_prune_profile: Option<String>,
+    profile_form: Option<ProfileFormState>,
+    tunnel_form: Option<TunnelFormState>,
 }
 
 impl DtmGuiApp {
@@ -64,7 +97,17 @@ impl DtmGuiApp {
             docker_disk: None,
             container_logs_modal: None,
             confirm_prune_profile: None,
+            profile_form: None,
+            tunnel_form: None,
         }
+    }
+
+    fn show_toast(&mut self, message: impl Into<String>, is_error: bool) {
+        self.toast = Some(ToastNotice {
+            message: message.into(),
+            is_error,
+            created_at: Instant::now(),
+        });
     }
 
     fn current_profile_id(&self) -> Option<String> {
@@ -84,7 +127,7 @@ impl DtmGuiApp {
                 }
                 DaemonUpdate::Disconnected(reason) => {
                     self.connected = false;
-                    self.toast = Some((reason, true));
+                    self.show_toast(reason, true);
                 }
                 DaemonUpdate::Response(resp) => match resp {
                     IpcResponse::Welcome { daemon_version, .. } => {
@@ -104,22 +147,22 @@ impl DtmGuiApp {
                         self.snapshot = snap;
                     }
                     IpcResponse::PortConflict(conflict) => {
-                        self.toast = Some((
+                        self.show_toast(
                             format!(
                                 "端口 {} 被 {} (PID {}) 占用",
                                 conflict.port, conflict.process_name, conflict.pid
                             ),
                             true,
-                        ));
+                        );
                     }
                     IpcResponse::Error { message } => {
-                        self.toast = Some((message, true));
+                        self.show_toast(message, true);
                     }
                     IpcResponse::ConnectionTest(res) => {
-                        self.toast = Some((
+                        self.show_toast(
                             format!("{} · {}", res.profile_id, res.message),
                             !res.ok,
-                        ));
+                        );
                     }
                     IpcResponse::Preflight(report) => {
                         self.preflight_modal = Some(report);
@@ -134,10 +177,10 @@ impl DtmGuiApp {
                         self.container_logs_modal = Some((container_name, logs));
                     }
                     IpcResponse::ExportedConfig { .. } => {
-                        self.toast = Some(("已导出脱敏配置".to_string(), false));
+                        self.show_toast("已导出脱敏配置", false);
                     }
                     IpcResponse::ImportedProfiles { count } => {
-                        self.toast = Some((format!("已导入 {count} 个服务器配置"), false));
+                        self.show_toast(format!("已导入 {count} 个服务器配置"), false);
                         self.ipc.send(IpcRequest::GetSnapshot);
                     }
                     IpcResponse::Pong | IpcResponse::Ok => {}
@@ -172,10 +215,10 @@ impl DtmGuiApp {
                         idle_mins,
                         ..
                     } => {
-                        self.toast = Some((
+                        self.show_toast(
                             format!("容器 {container_name} 已空闲 {idle_mins} 分钟，可停止释放内存"),
                             false,
-                        ));
+                        );
                     }
                     IpcEvent::DiagnosticLog(entry) => {
                         self.snapshot.recent_logs.push(entry);
@@ -195,7 +238,7 @@ impl DtmGuiApp {
                         self.ipc.send(IpcRequest::GetSnapshot);
                     }
                     IpcEvent::Alert { title, body } => {
-                        self.toast = Some((format!("{title} · {body}"), true));
+                        self.show_toast(format!("{title} · {body}"), true);
                     }
                 },
             }
@@ -287,6 +330,18 @@ impl DtmGuiApp {
                                 }
                             }
                         });
+
+                    if ghost_button(ui, icons::PLUS, p.text_secondary)
+                        .on_hover_text(txt.t("新增服务器 Profile", "Add Server Profile"))
+                        .clicked()
+                    {
+                        self.profile_form = Some(ProfileFormState {
+                            ssh_port: "22".to_string(),
+                            username: "ubuntu".to_string(),
+                            key_path: "~/.ssh/id_rsa".to_string(),
+                            ..Default::default()
+                        });
+                    }
 
                     // Draggable spacer
                     let drag_w = (ui.available_width() - 104.0).max(24.0);
@@ -487,6 +542,33 @@ impl DtmGuiApp {
                     let mut ui_cfg = self.snapshot.config.ui.clone();
                     ui_cfg.language = self.language;
                     self.ipc.send(IpcRequest::UpdateUiConfig { ui: ui_cfg });
+                }
+
+                let auto_on = self.snapshot.config.ui.auto_launch;
+                if ghost_button(
+                    ui,
+                    icons::ROCKET_LAUNCH,
+                    if auto_on { p.success } else { p.text_muted },
+                )
+                .on_hover_text(if auto_on {
+                    txt.t("开机自启：已开启", "Auto-launch: ON")
+                } else {
+                    txt.t("开机自启：已关闭", "Auto-launch: OFF")
+                })
+                .clicked()
+                {
+                    let mut ui_cfg = self.snapshot.config.ui.clone();
+                    ui_cfg.auto_launch = !auto_on;
+                    self.snapshot.config.ui.auto_launch = !auto_on;
+                    self.ipc.send(IpcRequest::UpdateUiConfig { ui: ui_cfg });
+                    self.show_toast(
+                        if !auto_on {
+                            txt.t("已开启开机自启", "Auto-launch enabled")
+                        } else {
+                            txt.t("已关闭开机自启", "Auto-launch disabled")
+                        },
+                        false,
+                    );
                 }
             });
 
@@ -840,6 +922,23 @@ impl DtmGuiApp {
                     .color(p.text_muted),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ghost_button(
+                    ui,
+                    &format!("{}  {}", icons::PLUS, txt.t("新增转发", "Add Rule")),
+                    p.text_primary,
+                )
+                .clicked()
+                {
+                    self.tunnel_form = Some(TunnelFormState {
+                        profile_id: profile.id.clone(),
+                        mode: ForwardMode::Local,
+                        service: ServiceKind::Postgres,
+                        local_port: "5432".to_string(),
+                        remote_port: "5432".to_string(),
+                        auto_wake_container: true,
+                        ..Default::default()
+                    });
+                }
                 if ghost_button(
                     ui,
                     &format!("{}  {}", icons::DOWNLOAD_SIMPLE, txt.t("导入 ~/.ssh/config", "Import SSH Config")),
@@ -1234,14 +1333,124 @@ impl DtmGuiApp {
         });
     }
 
+    fn render_floating_toast(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(notice) = &self.toast else {
+            return;
+        };
+        let ttl = if notice.is_error {
+            Duration::from_secs(7)
+        } else {
+            Duration::from_secs(4)
+        };
+        let elapsed = notice.created_at.elapsed();
+        if elapsed >= ttl {
+            self.toast = None;
+            return;
+        }
+        ctx.request_repaint_after(ttl.saturating_sub(elapsed));
+
+        let msg = notice.message.clone();
+        let is_err = notice.is_error;
+        let color = if is_err { p.danger } else { p.success };
+        let icon = if is_err {
+            icons::WARNING_CIRCLE
+        } else {
+            icons::CHECK_CIRCLE
+        };
+
+        let mut dismiss = false;
+        egui::Area::new(egui::Id::new("floating_toast_area"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::RIGHT_BOTTOM, Vec2::new(-22.0, -20.0))
+            .show(ctx, |ui| {
+                Frame::new()
+                    .fill(p.bg_card)
+                    .stroke(Stroke::new(1.0_f32, p.border_strong))
+                    .corner_radius(CornerRadius::same(11))
+                    .inner_margin(Margin::symmetric(14, 10))
+                    .shadow(Shadow {
+                        offset: [0, 8],
+                        blur: 24,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if p.is_dark { 110 } else { 28 }),
+                    })
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            ui.label(RichText::new(icon).size(15.0).color(color));
+                            ui.label(RichText::new(&msg).size(12.5).color(p.text_primary));
+                            if ghost_button(ui, icons::X, p.text_muted).clicked() {
+                                dismiss = true;
+                            }
+                        });
+                    });
+            });
+        if dismiss {
+            self.toast = None;
+        }
+    }
+
+    fn render_modal_backdrop(&self, ctx: &egui::Context, p: &Palette) {
+        let screen = ctx.screen_rect();
+        egui::Area::new(egui::Id::new("modal_backdrop_scrim"))
+            .order(egui::Order::Middle)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let (_rect, _) = ui.allocate_exact_size(screen.size(), Sense::click());
+                ui.painter().rect_filled(
+                    screen,
+                    CornerRadius::same(14),
+                    Color32::from_black_alpha(if p.is_dark { 145 } else { 68 }),
+                );
+            });
+    }
+
     fn render_modals(&mut self, ctx: &egui::Context, p: &Palette, txt: &Text) {
+        let has_modal = !self.snapshot.pending_prompts.is_empty()
+            || self.preflight_modal.is_some()
+            || self.container_logs_modal.is_some()
+            || self.confirm_prune_profile.is_some()
+            || self.profile_form.is_some()
+            || self.tunnel_form.is_some();
+
+        if has_modal {
+            self.render_modal_backdrop(ctx, p);
+        }
+
+        // 1. Security confirmation modal (title_bar(false) modern Nordic sheet)
         if let Some(prompt) = self.snapshot.pending_prompts.first().cloned() {
-            egui::Window::new(txt.t("安全确认", "Security Confirmation"))
+            egui::Window::new("security_prompt_modal")
+                .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .default_width(460.0)
+                .default_width(450.0)
+                .frame(
+                    Frame::new()
+                        .fill(p.bg_card)
+                        .stroke(Stroke::new(1.0_f32, p.border_strong))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(Margin::same(20))
+                        .shadow(p.card_shadow),
+                )
                 .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(bold_text(
+                            txt.t("安全确认", "Security Confirmation"),
+                            15.5,
+                            p.text_primary,
+                        ));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ghost_button(ui, icons::X, p.text_muted).clicked() {
+                                self.ipc.send(IpcRequest::ResolvePrompt {
+                                    prompt_id: prompt.id.clone(),
+                                    approved: false,
+                                });
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+
                     match &prompt.detail {
                         PromptKind::HostKeyVerify {
                             host,
@@ -1266,10 +1475,16 @@ impl DtmGuiApp {
                                     p,
                                 );
                             }
-                            ui.add_space(8.0);
-                            ui.label(format!("{host}:{port}  ({algorithm})"));
+                            ui.add_space(10.0);
+                            ui.label(
+                                RichText::new(format!("{host}:{port}  ({algorithm})"))
+                                    .size(13.0)
+                                    .color(p.text_secondary),
+                            );
+                            ui.add_space(6.0);
                             subtle_card_frame(p).show(ui, |ui| {
-                                ui.label(RichText::new(fingerprint_sha256).monospace().size(12.0));
+                                ui.set_width(ui.available_width());
+                                ui.label(RichText::new(fingerprint_sha256).monospace().size(11.5));
                             });
                         }
                         PromptKind::L3Approval {
@@ -1278,12 +1493,12 @@ impl DtmGuiApp {
                             summary,
                         } => {
                             status_pill(ui, "L3 高危操作审批", p.danger, p);
-                            ui.add_space(8.0);
-                            ui.label(RichText::new(format!("{action}  →  {target}")).strong());
+                            ui.add_space(10.0);
+                            ui.label(bold_text(format!("{action}  →  {target}"), 13.5, p.text_primary));
                             ui.label(RichText::new(summary).color(p.text_secondary));
                         }
                     }
-                    ui.add_space(12.0);
+                    ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if primary_button(ui, icons::CHECK, txt.t("信任并继续", "Approve"), p)
@@ -1307,15 +1522,37 @@ impl DtmGuiApp {
                 });
         }
 
+        // 2. Preflight Doctor modal
         if let Some(report) = self.preflight_modal.clone() {
-            let mut open = true;
-            egui::Window::new(txt.t("开发环境一键自检", "Environment Preflight"))
-                .open(&mut open)
+            let mut close_it = false;
+            egui::Window::new("preflight_modal")
+                .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
                 .default_width(500.0)
+                .frame(
+                    Frame::new()
+                        .fill(p.bg_card)
+                        .stroke(Stroke::new(1.0_f32, p.border_strong))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(Margin::same(20))
+                        .shadow(p.card_shadow),
+                )
                 .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(bold_text(
+                            txt.t("开发环境一键自检", "Environment Preflight"),
+                            15.5,
+                            p.text_primary,
+                        ));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ghost_button(ui, icons::X, p.text_muted).clicked() {
+                                close_it = true;
+                            }
+                        });
+                    });
+                    ui.add_space(12.0);
                     for item in &report.items {
                         subtle_card_frame(p).show(ui, |ui| {
                             ui.set_width(ui.available_width());
@@ -1326,7 +1563,7 @@ impl DtmGuiApp {
                                     if item.ok { p.success } else { p.danger },
                                     p,
                                 );
-                                ui.label(RichText::new(&item.step).strong());
+                                ui.label(bold_text(&item.step, 13.0, p.text_primary));
                             });
                             ui.label(RichText::new(&item.detail).size(12.0).color(p.text_secondary));
                             if let Some(hint) = &item.fix_hint {
@@ -1340,39 +1577,88 @@ impl DtmGuiApp {
                         ui.add_space(6.0);
                     }
                 });
-            if !open {
+            if close_it {
                 self.preflight_modal = None;
             }
         }
 
+        // 3. Container logs modal
         if let Some((cname, logs)) = self.container_logs_modal.clone() {
-            let mut open = true;
-            egui::Window::new(format!("Logs · {cname}"))
-                .open(&mut open)
+            let mut close_it = false;
+            egui::Window::new("container_logs_modal")
+                .title_bar(false)
                 .resizable(true)
-                .default_size([720.0, 420.0])
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .default_size([720.0, 440.0])
+                .frame(
+                    Frame::new()
+                        .fill(p.bg_card)
+                        .stroke(Stroke::new(1.0_f32, p.border_strong))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(Margin::same(18))
+                        .shadow(p.card_shadow),
+                )
                 .show(ctx, |ui| {
-                    ScrollArea::both().stick_to_bottom(true).show(ui, |ui| {
-                        ui.label(RichText::new(&logs).monospace().size(11.5).color(p.text_secondary));
+                    ui.horizontal(|ui| {
+                        ui.label(bold_text(format!("容器日志 · {cname}"), 14.5, p.text_primary));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ghost_button(ui, icons::X, p.text_muted).clicked() {
+                                close_it = true;
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
+                    subtle_card_frame(p).show(ui, |ui| {
+                        ScrollArea::both()
+                            .max_height(360.0)
+                            .stick_to_bottom(true)
+                            .show(ui, |ui| {
+                                ui.label(
+                                    RichText::new(&logs)
+                                        .monospace()
+                                        .size(11.5)
+                                        .color(p.text_secondary),
+                                );
+                            });
                     });
                 });
-            if !open {
+            if close_it {
                 self.container_logs_modal = None;
             }
         }
 
+        // 4. Safe Docker Prune confirmation modal
         if let Some(pid) = self.confirm_prune_profile.clone() {
-            egui::Window::new(txt.t("确认安全清理 Docker 缓存", "Confirm Safe Docker Prune"))
+            egui::Window::new("prune_confirm_modal")
+                .title_bar(false)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .default_width(420.0)
+                .default_width(430.0)
+                .frame(
+                    Frame::new()
+                        .fill(p.bg_card)
+                        .stroke(Stroke::new(1.0_f32, p.border_strong))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(Margin::same(20))
+                        .shadow(p.card_shadow),
+                )
                 .show(ctx, |ui| {
-                    ui.label(txt.t(
-                        "将执行 `docker image prune -f && docker builder prune -f` 清理悬空镜像与构建缓存。\n\n安全保证：绝不会清理任何数据卷（Volumes）或运行中容器。",
-                        "Runs `docker image prune -f && docker builder prune -f`.\n\nSafety guarantee: Volumes and active containers are never touched.",
+                    ui.label(bold_text(
+                        txt.t("确认安全清理 Docker 缓存", "Confirm Safe Docker Prune"),
+                        15.0,
+                        p.text_primary,
                     ));
-                    ui.add_space(12.0);
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new(txt.t(
+                            "将执行 `docker image prune -f && docker builder prune -f` 清理悬空镜像与构建缓存。\n\n安全保证：绝不会清理任何数据卷（Volumes）或运行中容器。",
+                            "Runs `docker image prune -f && docker builder prune -f`.\n\nSafety guarantee: Volumes and active containers are never touched.",
+                        ))
+                        .size(12.5)
+                        .color(p.text_secondary),
+                    );
+                    ui.add_space(16.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if primary_button(ui, icons::BROOM, txt.t("确认清理", "Prune Now"), p)
@@ -1389,6 +1675,265 @@ impl DtmGuiApp {
                         });
                     });
                 });
+        }
+
+        // 5. Add Server Profile modal
+        if let Some(mut form) = self.profile_form.take() {
+            let mut keep_open = true;
+            let mut submit = false;
+            egui::Window::new("profile_form_modal")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .default_width(440.0)
+                .frame(
+                    Frame::new()
+                        .fill(p.bg_card)
+                        .stroke(Stroke::new(1.0_f32, p.border_strong))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(Margin::same(20))
+                        .shadow(p.card_shadow),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(bold_text(
+                            txt.t("新增服务器 Profile", "New Server Profile"),
+                            15.0,
+                            p.text_primary,
+                        ));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ghost_button(ui, icons::X, p.text_muted).clicked() {
+                                keep_open = false;
+                            }
+                        });
+                    });
+                    ui.add_space(12.0);
+                    egui::Grid::new("profile_form_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 10.0])
+                        .show(ui, |ui| {
+                            ui.label(txt.t("名称", "Name"));
+                            ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(280.0));
+                            ui.end_row();
+                            ui.label(txt.t("主机 IP / 域名", "Host"));
+                            ui.add(egui::TextEdit::singleline(&mut form.host).desired_width(280.0));
+                            ui.end_row();
+                            ui.label(txt.t("SSH 端口", "SSH Port"));
+                            ui.add(egui::TextEdit::singleline(&mut form.ssh_port).desired_width(100.0));
+                            ui.end_row();
+                            ui.label(txt.t("用户名", "Username"));
+                            ui.add(egui::TextEdit::singleline(&mut form.username).desired_width(280.0));
+                            ui.end_row();
+                            ui.label(txt.t("私钥路径", "Key Path"));
+                            ui.add(egui::TextEdit::singleline(&mut form.key_path).desired_width(280.0));
+                            ui.end_row();
+                        });
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if primary_button(ui, icons::CHECK, txt.t("保存", "Save"), p).clicked()
+                            {
+                                submit = true;
+                                keep_open = false;
+                            }
+                            if soft_button(ui, "", txt.t("取消", "Cancel"), p.text_secondary, p)
+                                .clicked()
+                            {
+                                keep_open = false;
+                            }
+                        });
+                    });
+                });
+
+            if submit && !form.host.trim().is_empty() {
+                let id = if form.id.is_empty() {
+                    form.name
+                        .trim()
+                        .to_lowercase()
+                        .replace(' ', "-")
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+                        .collect::<String>()
+                } else {
+                    form.id.clone()
+                };
+                let final_id = if id.is_empty() {
+                    format!("srv-{}", chrono::Utc::now().timestamp())
+                } else {
+                    id
+                };
+                let auth = if form.key_path.trim().is_empty() {
+                    AuthMethod::SshAgent
+                } else {
+                    AuthMethod::PrivateKey {
+                        path: form.key_path.trim().to_string(),
+                        passphrase_secret_ref: None,
+                    }
+                };
+                let profile = ServerProfile {
+                    id: final_id.clone(),
+                    name: if form.name.trim().is_empty() {
+                        form.host.trim().to_string()
+                    } else {
+                        form.name.trim().to_string()
+                    },
+                    host: form.host.trim().to_string(),
+                    ssh_port: form.ssh_port.trim().parse().unwrap_or(22),
+                    username: if form.username.trim().is_empty() {
+                        "ubuntu".to_string()
+                    } else {
+                        form.username.trim().to_string()
+                    },
+                    auth,
+                    jump_host_profile_id: None,
+                    tunnels: Vec::new(),
+                    env_file_path: None,
+                    env_cloud_overrides: Default::default(),
+                    env_local_overrides: Default::default(),
+                };
+                self.ipc.send(IpcRequest::UpsertProfile { profile });
+                self.ipc.send(IpcRequest::GetSnapshot);
+                self.selected_profile_id = Some(final_id);
+                self.show_toast(txt.t("已保存服务器配置", "Server profile saved"), false);
+            } else if keep_open {
+                self.profile_form = Some(form);
+            }
+        }
+
+        // 6. Add Tunnel Rule modal
+        if let Some(mut form) = self.tunnel_form.take() {
+            let mut keep_open = true;
+            let mut submit = false;
+            egui::Window::new("tunnel_form_modal")
+                .title_bar(false)
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .default_width(440.0)
+                .frame(
+                    Frame::new()
+                        .fill(p.bg_card)
+                        .stroke(Stroke::new(1.0_f32, p.border_strong))
+                        .corner_radius(CornerRadius::same(14))
+                        .inner_margin(Margin::same(20))
+                        .shadow(p.card_shadow),
+                )
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(bold_text(
+                            txt.t("新增端口转发规则", "New Tunnel Rule"),
+                            15.0,
+                            p.text_primary,
+                        ));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ghost_button(ui, icons::X, p.text_muted).clicked() {
+                                keep_open = false;
+                            }
+                        });
+                    });
+                    ui.add_space(12.0);
+                    egui::Grid::new("tunnel_form_grid")
+                        .num_columns(2)
+                        .spacing([12.0, 10.0])
+                        .show(ui, |ui| {
+                            ui.label(txt.t("名称", "Name"));
+                            ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(260.0));
+                            ui.end_row();
+                            ui.label(txt.t("服务类型", "Service"));
+                            egui::ComboBox::from_id_salt("tunnel_svc_combo")
+                                .selected_text(format!("{:?}", form.service))
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut form.service, ServiceKind::Postgres, "PostgreSQL");
+                                    ui.selectable_value(&mut form.service, ServiceKind::Redis, "Redis");
+                                    ui.selectable_value(&mut form.service, ServiceKind::Neo4jBolt, "Neo4j Bolt");
+                                    ui.selectable_value(&mut form.service, ServiceKind::Neo4jHttp, "Neo4j Browser");
+                                    ui.selectable_value(&mut form.service, ServiceKind::Socks5, "SOCKS5");
+                                    ui.selectable_value(&mut form.service, ServiceKind::Custom, "Custom");
+                                });
+                            ui.end_row();
+                            ui.label(txt.t("转发模式", "Mode"));
+                            egui::ComboBox::from_id_salt("tunnel_mode_combo")
+                                .selected_text(format!("{:?}", form.mode))
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(&mut form.mode, ForwardMode::Local, "Local (-L)");
+                                    ui.selectable_value(&mut form.mode, ForwardMode::Remote, "Remote (-R)");
+                                    ui.selectable_value(&mut form.mode, ForwardMode::DynamicSocks5, "SOCKS5 (-D)");
+                                });
+                            ui.end_row();
+                            ui.label(txt.t("本地端口", "Local Port"));
+                            ui.add(egui::TextEdit::singleline(&mut form.local_port).desired_width(120.0));
+                            ui.end_row();
+                            ui.label(txt.t("远端端口", "Remote Port"));
+                            ui.add(egui::TextEdit::singleline(&mut form.remote_port).desired_width(120.0));
+                            ui.end_row();
+                            ui.label(txt.t("关联容器名", "Container"));
+                            ui.add(
+                                egui::TextEdit::singleline(&mut form.linked_container)
+                                    .hint_text(txt.t("可选，用于按需唤醒", "Optional"))
+                                    .desired_width(260.0),
+                            );
+                            ui.end_row();
+                            ui.label(txt.t("自动唤醒容器", "Auto-Wake"));
+                            ui.checkbox(&mut form.auto_wake_container, "");
+                            ui.end_row();
+                        });
+                    ui.add_space(16.0);
+                    ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if primary_button(ui, icons::CHECK, txt.t("保存", "Save"), p).clicked()
+                            {
+                                submit = true;
+                                keep_open = false;
+                            }
+                            if soft_button(ui, "", txt.t("取消", "Cancel"), p.text_secondary, p)
+                                .clicked()
+                            {
+                                keep_open = false;
+                            }
+                        });
+                    });
+                });
+
+            if submit {
+                let local_port: u16 = form.local_port.trim().parse().unwrap_or(5432);
+                let remote_port: u16 = form.remote_port.trim().parse().unwrap_or(local_port);
+                let id = if form.id.is_empty() {
+                    format!("tun-{}-{}", local_port, chrono::Utc::now().timestamp() % 10000)
+                } else {
+                    form.id.clone()
+                };
+                let rule = TunnelRule {
+                    id,
+                    name: if form.name.trim().is_empty() {
+                        format!("Port {local_port}")
+                    } else {
+                        form.name.trim().to_string()
+                    },
+                    mode: form.mode,
+                    service: form.service,
+                    local_host: "127.0.0.1".to_string(),
+                    local_port,
+                    remote_host: "127.0.0.1".to_string(),
+                    remote_port,
+                    auto_start: false,
+                    linked_container: if form.linked_container.trim().is_empty() {
+                        None
+                    } else {
+                        Some(form.linked_container.trim().to_string())
+                    },
+                    auto_wake_container: form.auto_wake_container,
+                    idle_remind_mins: None,
+                };
+                self.ipc.send(IpcRequest::UpsertTunnel {
+                    profile_id: form.profile_id,
+                    rule,
+                });
+                self.ipc.send(IpcRequest::GetSnapshot);
+                self.show_toast(txt.t("已保存转发规则", "Tunnel rule saved"), false);
+            } else if keep_open {
+                self.tunnel_form = Some(form);
+            }
         }
     }
 }
@@ -1466,43 +2011,6 @@ impl eframe::App for DtmGuiApp {
                             .inner_margin(Margin::symmetric(24, 20)),
                     )
                     .show_inside(ui, |ui| {
-                        if let Some((msg, is_err)) = self.toast.clone() {
-                            let color = if is_err { palette.danger } else { palette.success };
-                            let icon = if is_err {
-                                icons::WARNING_CIRCLE
-                            } else {
-                                icons::CHECK_CIRCLE
-                            };
-                            Frame::new()
-                                .fill(palette.bg_card)
-                                .stroke(Stroke::new(1.0_f32, palette.border))
-                                .corner_radius(CornerRadius::same(10))
-                                .inner_margin(Margin::symmetric(12, 8))
-                                .shadow(palette.card_shadow)
-                                .show(ui, |ui| {
-                                    ui.set_width(ui.available_width());
-                                    ui.horizontal(|ui| {
-                                        ui.label(RichText::new(icon).size(14.5).color(color));
-                                        ui.label(
-                                            RichText::new(&msg)
-                                                .size(12.0)
-                                                .color(palette.text_primary),
-                                        );
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                if ghost_button(ui, icons::X, palette.text_muted)
-                                                    .clicked()
-                                                {
-                                                    self.toast = None;
-                                                }
-                                            },
-                                        );
-                                    });
-                                });
-                            ui.add_space(12.0);
-                        }
-
                         ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .show(ui, |ui| match self.active_tab {
@@ -1607,5 +2115,6 @@ impl eframe::App for DtmGuiApp {
             });
 
         self.render_modals(ctx, &palette, &txt);
+        self.render_floating_toast(ctx, &palette);
     }
 }

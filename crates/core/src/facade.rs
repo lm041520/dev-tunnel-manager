@@ -215,6 +215,32 @@ impl CoreFacade {
         &self.ssh_pool
     }
 
+    /// Probes cached SSH sessions with a short timeout after OS sleep/wake and invalidates
+    /// any stale session immediately so active tunnels reconnect within 1–2 seconds.
+    pub async fn trigger_fast_reconnect(&self) {
+        let profiles = self.config.read().await.profiles.clone();
+        for profile in &profiles {
+            let probe = tokio::time::timeout(
+                Duration::from_secs(2),
+                self.ssh_pool
+                    .exec_command(profile, &profiles, &self.secrets, "echo wake"),
+            )
+            .await;
+            if !matches!(probe, Ok(Ok(_))) {
+                self.ssh_pool.invalidate(&profile.id).await;
+                self.push_diagnostic(
+                    DiagnosticLevel::Info,
+                    "ssh",
+                    format!(
+                        "System wake detected: invalidated stale session for '{}', triggering fast reconnect",
+                        profile.id
+                    ),
+                )
+                .await;
+            }
+        }
+    }
+
     /// Spawns the background lightweight resource & container monitor loop.
     /// Per-container `docker stats` is only collected when `is_monitor_view_active()` is true.
     pub fn spawn_monitor_loop(
@@ -234,6 +260,11 @@ impl CoreFacade {
                 for profile in &profiles {
                     if shutdown.is_cancelled() {
                         return;
+                    }
+                    // Skip monitoring bare SSH aliases (e.g. git hosts imported from ~/.ssh/config)
+                    // that have no tunnels configured, avoiding unsolicited host-key prompts.
+                    if profile.tunnels.is_empty() {
+                        continue;
                     }
                     let _ = facade
                         .monitor
@@ -424,6 +455,53 @@ impl CoreFacade {
                         )
                         .await;
                         return IpcResponse::PortConflict(conflict);
+                    }
+                }
+
+                // Auto-wake linked remote Docker container if configured and currently stopped.
+                if rule.auto_wake_container {
+                    if let Some(cname) = &rule.linked_container {
+                        let already_running = self
+                            .monitor
+                            .snapshot_containers()
+                            .await
+                            .iter()
+                            .any(|c| &c.name == cname && c.state == "running");
+                        if !already_running {
+                            self.push_diagnostic(
+                                DiagnosticLevel::Info,
+                                "docker",
+                                format!("Auto-waking linked container '{cname}' before starting tunnel '{}'", rule.name),
+                            )
+                            .await;
+                            match self
+                                .monitor
+                                .docker_action(
+                                    &profile,
+                                    &all_profiles,
+                                    &self.ssh_pool,
+                                    &self.secrets,
+                                    cname,
+                                    dtm_common::ipc::DockerOp::Start,
+                                )
+                                .await
+                            {
+                                Ok(_) => {
+                                    let _ = self.events_tx.send(IpcEvent::Alert {
+                                        title: format!("已自动唤醒容器 {cname}"),
+                                        body: format!("正在建立 {} 隧道连接", rule.name),
+                                    });
+                                }
+                                Err(err) => {
+                                    self.push_diagnostic(
+                                        DiagnosticLevel::Warn,
+                                        "docker",
+                                        format!("Auto-wake failed for '{cname}': {err:#}"),
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -667,11 +745,89 @@ impl CoreFacade {
                 }
             }
             IpcRequest::UpdateUiConfig { ui } => {
+                let auto_launch = ui.auto_launch;
                 let mut cfg = self.config.write().await;
                 cfg.ui = ui;
                 if let Err(err) = self.save_config(&cfg).await {
                     return IpcResponse::Error {
                         message: format!("Failed to save UI config: {err}"),
+                    };
+                }
+                if let Err(err) = sync_os_auto_launch(auto_launch) {
+                    warn!(error = %err, "Failed to update OS auto-launch registration");
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::UpsertProfile { profile } => {
+                let mut cfg = self.config.write().await;
+                let mut next = cfg.clone();
+                if let Some(existing) = next.profiles.iter_mut().find(|p| p.id == profile.id) {
+                    *existing = profile;
+                } else {
+                    next.profiles.push(profile);
+                }
+                if let Err(msg) = next.validate_jump_hosts() {
+                    return IpcResponse::Error { message: msg };
+                }
+                if let Err(err) = self.save_config(&next).await {
+                    return IpcResponse::Error {
+                        message: format!("Failed to save profile: {err}"),
+                    };
+                }
+                *cfg = next;
+                IpcResponse::Ok
+            }
+            IpcRequest::DeleteProfile { profile_id } => {
+                let mut cfg = self.config.write().await;
+                let before = cfg.profiles.len();
+                cfg.profiles.retain(|p| p.id != profile_id);
+                if cfg.profiles.len() == before {
+                    return IpcResponse::Error {
+                        message: format!("Profile not found: {profile_id}"),
+                    };
+                }
+                if let Err(err) = self.save_config(&cfg).await {
+                    return IpcResponse::Error {
+                        message: format!("Failed to delete profile: {err}"),
+                    };
+                }
+                self.ssh_pool.invalidate(&profile_id).await;
+                IpcResponse::Ok
+            }
+            IpcRequest::UpsertTunnel { profile_id, rule } => {
+                let mut cfg = self.config.write().await;
+                let Some(profile) = cfg.profiles.iter_mut().find(|p| p.id == profile_id) else {
+                    return IpcResponse::Error {
+                        message: format!("Profile not found: {profile_id}"),
+                    };
+                };
+                if let Some(existing) = profile.tunnels.iter_mut().find(|t| t.id == rule.id) {
+                    *existing = rule;
+                } else {
+                    profile.tunnels.push(rule);
+                }
+                if let Err(err) = self.save_config(&cfg).await {
+                    return IpcResponse::Error {
+                        message: format!("Failed to save tunnel rule: {err}"),
+                    };
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::DeleteTunnel {
+                profile_id,
+                tunnel_id,
+            } => {
+                self.tunnels.stop_tunnel(&profile_id, &tunnel_id).await;
+                let mut cfg = self.config.write().await;
+                let Some(profile) = cfg.profiles.iter_mut().find(|p| p.id == profile_id) else {
+                    return IpcResponse::Error {
+                        message: format!("Profile not found: {profile_id}"),
+                    };
+                };
+                profile.tunnels.retain(|t| t.id != tunnel_id);
+                if let Err(err) = self.save_config(&cfg).await {
+                    return IpcResponse::Error {
+                        message: format!("Failed to delete tunnel rule: {err}"),
                     };
                 }
                 IpcResponse::Ok
@@ -774,4 +930,33 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
         diff |= x ^ y;
     }
     diff == 0
+}
+
+/// Registers or removes `dtm-daemon` from OS login startup (Windows HKCU Run key).
+fn sync_os_auto_launch(enable: bool) -> Result<()> {
+    #[cfg(windows)]
+    {
+        const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+        const VALUE_NAME: &str = "DevTunnelManager";
+        if enable {
+            let exe = std::env::current_exe()?;
+            let exe_str = format!("\"{}\"", exe.display());
+            let status = std::process::Command::new("reg")
+                .args(["add", RUN_KEY, "/v", VALUE_NAME, "/t", "REG_SZ", "/d", &exe_str, "/f"])
+                .status()?;
+            if !status.success() {
+                anyhow::bail!("reg add failed with status {status}");
+            }
+        } else {
+            let _ = std::process::Command::new("reg")
+                .args(["delete", RUN_KEY, "/v", VALUE_NAME, "/f"])
+                .status();
+        }
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enable;
+        Ok(())
+    }
 }

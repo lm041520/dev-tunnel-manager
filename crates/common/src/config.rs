@@ -215,7 +215,7 @@ fn default_bind_host() -> String {
     "127.0.0.1".to_string()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum ServiceKind {
     Postgres,
@@ -223,5 +223,6 @@ pub enum ServiceKind {
     Neo4jBolt,
     Neo4jHttp,
     Socks5,
+    #[default]
     Custom,
 }

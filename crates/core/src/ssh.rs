@@ -719,7 +719,7 @@ fn parse_ssh_config_str(content: &str) -> Vec<ServerProfile> {
         .into_iter()
         .filter_map(|h| {
             let host = h.hostname.unwrap_or_else(|| h.alias.clone());
-            if host.is_empty() {
+            if host.is_empty() || is_git_hosting_entry(&h.alias, &host, h.user.as_deref()) {
                 return None;
             }
             let auth = match h.identity_file {
@@ -744,6 +744,26 @@ fn parse_ssh_config_str(content: &str) -> Vec<ServerProfile> {
             })
         })
         .collect()
+}
+
+/// Filters out Git hosting SSH entries (e.g. `github.com`, `ssh.github.com`, `User git`)
+/// when importing `~/.ssh/config` so they do not clutter the server profile list.
+fn is_git_hosting_entry(alias: &str, host: &str, user: Option<&str>) -> bool {
+    if user.is_some_and(|u| u.eq_ignore_ascii_case("git")) {
+        return true;
+    }
+    let a = alias.to_ascii_lowercase();
+    let h = host.to_ascii_lowercase();
+    const GIT_DOMAINS: &[&str] = &[
+        "github.com",
+        "gitlab.com",
+        "gitee.com",
+        "bitbucket.org",
+        "codeberg.org",
+    ];
+    GIT_DOMAINS
+        .iter()
+        .any(|d| a == *d || a.ends_with(&format!(".{d}")) || h == *d || h.ends_with(&format!(".{d}")))
 }
 
 /// Opens the platform's native terminal running `ssh <user>@<host> -p <port>`.

@@ -9,6 +9,7 @@ use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEv
 
 pub enum TrayAction {
     StopAllTunnels,
+    SystemWake,
     Shutdown,
 }
 
@@ -44,10 +45,20 @@ pub fn run_tray_loop(
     let menu_rx = MenuEvent::receiver();
     let tray_rx = TrayIconEvent::receiver();
     let mut msg: MSG = unsafe { std::mem::zeroed() };
+    let mut last_wall = std::time::SystemTime::now();
 
     info!("System tray icon initialized");
 
     while !shutdown.is_cancelled() {
+        // Detect OS sleep/hibernation resume via wall-clock jump (> 10s across a 50ms tick).
+        let now_wall = std::time::SystemTime::now();
+        if let Ok(delta) = now_wall.duration_since(last_wall) {
+            if delta.as_secs() >= 10 {
+                info!(jump_secs = delta.as_secs(), "Detected OS wake from sleep");
+                let _ = action_tx.send(TrayAction::SystemWake);
+            }
+        }
+        last_wall = now_wall;
         unsafe {
             while PeekMessageW(&mut msg, 0, 0, 0, PM_REMOVE) != 0 {
                 TranslateMessage(&msg);
