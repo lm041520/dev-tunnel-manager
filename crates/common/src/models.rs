@@ -28,9 +28,26 @@ pub struct TunnelRuntimeStatus {
     pub active_connections: u32,
     pub bytes_tx: u64,
     pub bytes_rx: u64,
+    /// Instantaneous upload throughput in bytes/sec.
+    pub tx_rate_bps: u64,
+    /// Instantaneous download throughput in bytes/sec.
+    pub rx_rate_bps: u64,
+    /// Timestamp when the current continuous session became connected (for Uptime).
+    pub connected_since: Option<DateTime<Utc>>,
+    /// Number of automatic reconnections since the tunnel was started.
+    pub reconnect_count: u32,
     pub rtt_ms: Option<u32>,
+    pub rtt_jitter_ms: Option<u32>,
     pub service_healthy: Option<bool>,
     pub last_error: Option<String>,
+}
+
+/// Compact sample stored in the in-memory ring buffer for GUI sparklines.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct MetricsTrendPoint {
+    pub cpu_percent: f32,
+    pub mem_percent: f32,
+    pub swap_percent: f32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -43,6 +60,9 @@ pub struct ServerMetrics {
     pub swap_total_mb: u64,
     pub disk_used_gb: f32,
     pub disk_total_gb: f32,
+    /// Rolling in-memory trend points (e.g. last 10–15 minutes) for sparkline rendering.
+    #[serde(default)]
+    pub trend: Vec<MetricsTrendPoint>,
     pub sampled_at: Option<DateTime<Utc>>,
 }
 
@@ -64,6 +84,51 @@ pub struct ContainerInfo {
     pub status: String,
     pub state: String,
     pub oom_killed: bool,
+    /// Populated on-demand only while the GUI Monitor tab is active.
+    pub cpu_percent: Option<f32>,
+    /// Populated on-demand only while the GUI Monitor tab is active.
+    pub mem_used_mb: Option<u64>,
+    pub mem_limit_mb: Option<u64>,
+    pub restart_policy: Option<String>,
+    #[serde(default)]
+    pub mounts_summary: Vec<String>,
+    #[serde(default)]
+    pub ports_summary: Vec<String>,
+}
+
+/// Output of on-demand `docker system df`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DockerDiskUsage {
+    pub profile_id: String,
+    pub images_size: String,
+    pub images_reclaimable: String,
+    pub containers_size: String,
+    pub build_cache_size: String,
+    pub build_cache_reclaimable: String,
+}
+
+/// Summary of local `snapshots/` directory usage (rolling max 5 snapshots).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LocalSnapshotStats {
+    pub snapshot_count: usize,
+    pub max_retained: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreflightCheckItem {
+    pub step: String,
+    pub ok: bool,
+    pub detail: String,
+    pub fix_hint: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PreflightReport {
+    pub profile_id: String,
+    pub all_passed: bool,
+    pub items: Vec<PreflightCheckItem>,
+    pub checked_at: DateTime<Utc>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +161,7 @@ pub struct FullSnapshot {
     pub tunnels: Vec<TunnelRuntimeStatus>,
     pub metrics: Vec<ServerMetrics>,
     pub containers: Vec<ContainerInfo>,
+    pub snapshot_stats: LocalSnapshotStats,
     pub recent_logs: Vec<DiagnosticLogEntry>,
     pub daemon_started_at: Option<DateTime<Utc>>,
 }

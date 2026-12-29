@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +68,13 @@ pub struct AlertConfig {
     pub cooldown_secs: u64,
     /// Interval in seconds for remote resource polling.
     pub monitor_interval_secs: u64,
+    /// Number of historical metric points retained in memory for sparkline trends.
+    #[serde(default = "default_history_points")]
+    pub sparkline_history_points: usize,
+}
+
+fn default_history_points() -> usize {
+    120
 }
 
 impl Default for AlertConfig {
@@ -74,6 +83,7 @@ impl Default for AlertConfig {
             memory_warn_percent: 85.0,
             cooldown_secs: 300,
             monitor_interval_secs: 5,
+            sparkline_history_points: default_history_points(),
         }
     }
 }
@@ -92,8 +102,14 @@ pub struct ServerProfile {
     pub jump_host_profile_id: Option<String>,
     #[serde(default)]
     pub tunnels: Vec<TunnelRule>,
-    /// Optional local project `.env` file path for preflight checks.
+    /// Optional local project `.env` file path for preflight checks and mode switching.
     pub env_file_path: Option<String>,
+    /// Non-secret `.env` key overrides applied when switching to Cloud Base mode.
+    #[serde(default)]
+    pub env_cloud_overrides: HashMap<String, String>,
+    /// Non-secret `.env` key overrides applied when switching back to Local Docker mode.
+    #[serde(default)]
+    pub env_local_overrides: HashMap<String, String>,
 }
 
 fn default_ssh_port() -> u16 {
@@ -142,6 +158,15 @@ pub struct TunnelRule {
     pub remote_port: u16,
     #[serde(default)]
     pub auto_start: bool,
+    /// Optional remote Docker container bound to this tunnel for on-demand wake / idle hints.
+    #[serde(default)]
+    pub linked_container: Option<String>,
+    /// Automatically start `linked_container` if stopped when starting this tunnel.
+    #[serde(default)]
+    pub auto_wake_container: bool,
+    /// Optional idle duration (in minutes of zero traffic) before reminding to stop `linked_container`.
+    #[serde(default)]
+    pub idle_remind_mins: Option<u32>,
 }
 
 fn default_bind_host() -> String {

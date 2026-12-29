@@ -1,2 +1,2 @@
-//! Git-style manual Push/Pull data sync pipeline with automatic pre-overwrite snapshots.
-//! Scheduled for Phase 2 implementation.
+//! Git-style manual Push/Pull data synchronization pipeline running over a dedicated SSH
+//! session, with pre-overwrite local snapshots and guaranteed failure cleanup.

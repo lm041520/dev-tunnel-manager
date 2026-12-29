@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -6,9 +7,11 @@ use chrono::{DateTime, Utc};
 use dtm_common::config::AppConfig;
 use dtm_common::ipc::{IpcEvent, IpcRequest, IpcResponse};
 use dtm_common::models::{
-    ConnectionTestResult, DiagnosticLevel, DiagnosticLogEntry, FullSnapshot,
+    ConnectionTestResult, DiagnosticLevel, DiagnosticLogEntry, DockerDiskUsage, FullSnapshot,
+    LocalSnapshotStats, PreflightReport,
 };
 use dtm_common::paths::AppPaths;
+use dtm_common::IPC_PROTOCOL_VERSION;
 use tokio::sync::{broadcast, RwLock};
 use tracing::{info, warn};
 
@@ -16,13 +19,15 @@ use crate::secrets::SecretStore;
 use crate::tunnel::TunnelManager;
 
 const MAX_DIAGNOSTIC_LOGS: usize = 200;
+const MAX_RETAINED_SNAPSHOTS: usize = 5;
 
-/// Unified business facade shared by the daemon IPC layer, CLI, and (in Phase 3) the built-in Agent.
+/// Unified business facade shared by the daemon IPC server, CLI, and built-in Ops Agent.
 pub struct CoreFacade {
     paths: AppPaths,
     config: RwLock<AppConfig>,
     tunnels: TunnelManager,
     secrets: SecretStore,
+    monitor_view_active: AtomicBool,
     recent_logs: RwLock<VecDeque<DiagnosticLogEntry>>,
     events_tx: broadcast::Sender<IpcEvent>,
     started_at: DateTime<Utc>,
@@ -39,6 +44,7 @@ impl CoreFacade {
             config: RwLock::new(config),
             tunnels: TunnelManager::new(),
             secrets: SecretStore::new(),
+            monitor_view_active: AtomicBool::new(false),
             recent_logs: RwLock::new(VecDeque::with_capacity(MAX_DIAGNOSTIC_LOGS)),
             events_tx,
             started_at: Utc::now(),
@@ -63,6 +69,30 @@ impl CoreFacade {
         let serialized = toml::to_string_pretty(cfg)?;
         std::fs::write(&self.paths.config_file, serialized)?;
         Ok(())
+    }
+
+    fn compute_snapshot_stats(&self) -> LocalSnapshotStats {
+        let mut count = 0usize;
+        let mut total_bytes = 0u64;
+        if let Ok(entries) = std::fs::read_dir(&self.paths.snapshots_dir) {
+            for entry in entries.flatten() {
+                if let Ok(meta) = entry.metadata() {
+                    count += 1;
+                    if meta.is_file() {
+                        total_bytes += meta.len();
+                    }
+                }
+            }
+        }
+        LocalSnapshotStats {
+            snapshot_count: count,
+            max_retained: MAX_RETAINED_SNAPSHOTS,
+            total_bytes,
+        }
+    }
+
+    pub fn is_monitor_view_active(&self) -> bool {
+        self.monitor_view_active.load(Ordering::Relaxed)
     }
 
     pub async fn push_diagnostic(
@@ -108,6 +138,7 @@ impl CoreFacade {
             tunnels,
             metrics: Vec::new(),
             containers: Vec::new(),
+            snapshot_stats: self.compute_snapshot_stats(),
             recent_logs,
             daemon_started_at: Some(self.started_at),
         }
@@ -115,6 +146,21 @@ impl CoreFacade {
 
     pub async fn handle_request(&self, req: IpcRequest) -> IpcResponse {
         match req {
+            IpcRequest::Hello {
+                protocol_version, ..
+            } => {
+                if protocol_version != IPC_PROTOCOL_VERSION {
+                    return IpcResponse::Error {
+                        message: format!(
+                            "IPC protocol mismatch: client v{protocol_version}, daemon v{IPC_PROTOCOL_VERSION}"
+                        ),
+                    };
+                }
+                IpcResponse::Welcome {
+                    protocol_version: IPC_PROTOCOL_VERSION,
+                    daemon_version: env!("CARGO_PKG_VERSION").to_string(),
+                }
+            }
             IpcRequest::Ping => IpcResponse::Pong,
             IpcRequest::GetSnapshot => IpcResponse::Snapshot(self.snapshot().await),
             IpcRequest::StartTunnel {
@@ -149,7 +195,7 @@ impl CoreFacade {
                 warn!(
                     profile_id = %profile_id,
                     tunnel_id = %tunnel_id,
-                    "SSH tunnel startup not yet wired (Phase 1 next step)"
+                    "SSH tunnel forwarding backend is not yet connected"
                 );
                 IpcResponse::Ok
             }
@@ -175,11 +221,42 @@ impl CoreFacade {
                     profile_id,
                     ok: false,
                     rtt_ms: None,
-                    message: "SSH session pool not yet wired (Phase 1 next step)".to_string(),
+                    message: "SSH session pool is not yet initialized".to_string(),
                 })
             }
+            IpcRequest::RunPreflight { profile_id } => IpcResponse::Preflight(PreflightReport {
+                profile_id,
+                all_passed: false,
+                items: Vec::new(),
+                checked_at: Utc::now(),
+            }),
+            IpcRequest::SetMonitorViewActive { active } => {
+                self.monitor_view_active.store(active, Ordering::Relaxed);
+                IpcResponse::Ok
+            }
+            IpcRequest::QueryDockerDiskUsage { profile_id } => {
+                IpcResponse::DockerDisk(DockerDiskUsage {
+                    profile_id,
+                    ..Default::default()
+                })
+            }
+            IpcRequest::PruneDockerSafe { profile_id } => {
+                warn!(profile_id = %profile_id, "Safe Docker prune handler is pending SSH exec integration");
+                IpcResponse::Ok
+            }
+            IpcRequest::SwitchEnvMode {
+                profile_id,
+                to_cloud,
+            } => {
+                warn!(
+                    profile_id = %profile_id,
+                    to_cloud,
+                    "Local .env mode switch handler is pending implementation"
+                );
+                IpcResponse::Ok
+            }
             IpcRequest::ImportSshConfig { path } => {
-                warn!(?path, "~/.ssh/config import not yet wired (Phase 1 next step)");
+                warn!(?path, "SSH config import handler is pending implementation");
                 IpcResponse::ImportedProfiles { count: 0 }
             }
             IpcRequest::ExportSanitizedConfig => {
@@ -191,23 +268,25 @@ impl CoreFacade {
                     },
                 }
             }
-            IpcRequest::ImportConfig { toml_content } => match toml::from_str::<AppConfig>(&toml_content) {
-                Ok(new_cfg) => {
-                    let count = new_cfg.profiles.len();
-                    if let Err(err) = self.save_config(&new_cfg).await {
-                        return IpcResponse::Error {
-                            message: format!("Failed to persist imported config: {err}"),
-                        };
+            IpcRequest::ImportConfig { toml_content } => {
+                match toml::from_str::<AppConfig>(&toml_content) {
+                    Ok(new_cfg) => {
+                        let count = new_cfg.profiles.len();
+                        if let Err(err) = self.save_config(&new_cfg).await {
+                            return IpcResponse::Error {
+                                message: format!("Failed to persist imported config: {err}"),
+                            };
+                        }
+                        *self.config.write().await = new_cfg;
+                        IpcResponse::ImportedProfiles { count }
                     }
-                    *self.config.write().await = new_cfg;
-                    IpcResponse::ImportedProfiles { count }
+                    Err(err) => IpcResponse::Error {
+                        message: format!("Invalid TOML config: {err}"),
+                    },
                 }
-                Err(err) => IpcResponse::Error {
-                    message: format!("Invalid TOML config: {err}"),
-                },
-            },
+            }
             IpcRequest::OpenSystemTerminal { profile_id } => {
-                warn!(profile_id = %profile_id, "Open system terminal not yet wired (Phase 1 next step)");
+                warn!(profile_id = %profile_id, "System terminal launcher is pending implementation");
                 IpcResponse::Ok
             }
             IpcRequest::UpdateUiConfig { ui } => {
@@ -229,7 +308,7 @@ impl CoreFacade {
                     profile_id = %profile_id,
                     container = %container_name,
                     ?op,
-                    "Docker action not yet wired (Phase 1 next step)"
+                    "Docker container action is pending SSH exec integration"
                 );
                 IpcResponse::Ok
             }

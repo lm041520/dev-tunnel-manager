@@ -45,6 +45,9 @@ impl DtmGuiApp {
                     self.status_message = format!("未连接 dtm-daemon ({reason})");
                 }
                 DaemonUpdate::Response(resp) => match resp {
+                    IpcResponse::Welcome { daemon_version, .. } => {
+                        self.status_message = format!("已连接 dtm-daemon v{daemon_version}");
+                    }
                     IpcResponse::Snapshot(snap) => {
                         self.snapshot = snap;
                     }
@@ -63,6 +66,19 @@ impl DtmGuiApp {
                             res.profile_id,
                             if res.ok { "成功" } else { "失败" },
                             res.message
+                        );
+                    }
+                    IpcResponse::Preflight(report) => {
+                        self.status_message = format!(
+                            "开工自检 [{}]: {}",
+                            report.profile_id,
+                            if report.all_passed { "全部通过" } else { "存在待处理项" }
+                        );
+                    }
+                    IpcResponse::DockerDisk(disk) => {
+                        self.status_message = format!(
+                            "Docker 磁盘 [{}]: 镜像 {} (可回收 {})",
+                            disk.profile_id, disk.images_size, disk.images_reclaimable
                         );
                     }
                     IpcResponse::ExportedConfig { .. } => {
@@ -99,8 +115,20 @@ impl DtmGuiApp {
                     IpcEvent::ContainersUpdated { containers, .. } => {
                         self.snapshot.containers = containers;
                     }
+                    IpcEvent::IdleContainerReminder {
+                        container_name,
+                        idle_mins,
+                        ..
+                    } => {
+                        self.status_message = format!(
+                            "[省内存提示] 容器 {container_name} 对应隧道已空闲 {idle_mins} 分钟，可按需停止释放内存"
+                        );
+                    }
                     IpcEvent::DiagnosticLog(entry) => {
                         self.snapshot.recent_logs.push(entry);
+                    }
+                    IpcEvent::ResyncRequired => {
+                        self.ipc.send(IpcRequest::GetSnapshot);
                     }
                     IpcEvent::Alert { title, body } => {
                         self.status_message = format!("[告警] {title}: {body}");
@@ -139,6 +167,7 @@ impl eframe::App for DtmGuiApp {
             });
         });
 
+        let prev_tab = self.active_tab;
         egui::SidePanel::left("nav_panel")
             .resizable(false)
             .default_width(150.0)
@@ -150,13 +179,18 @@ impl eframe::App for DtmGuiApp {
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Sync, "数据同步");
                 ui.selectable_value(&mut self.active_tab, ActiveTab::Agent, "运维 Agent");
             });
+        if self.active_tab != prev_tab {
+            self.ipc.send(IpcRequest::SetMonitorViewActive {
+                active: self.active_tab == ActiveTab::Monitor,
+            });
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| match self.active_tab {
             ActiveTab::Tunnels => {
-                ui.heading("SSH 隧道管理 (Phase 1)");
+                ui.heading("SSH 隧道管理");
                 ui.separator();
                 if self.snapshot.config.profiles.is_empty() {
-                    ui.label("尚未配置服务器 Profile。请编辑 config.toml 或等待配置向导接入。");
+                    ui.label("尚未配置服务器 Profile。请参考 config.example.toml 进行配置或导入 ~/.ssh/config。");
                 } else {
                     for profile in &self.snapshot.config.profiles {
                         ui.group(|ui| {
@@ -184,22 +218,22 @@ impl eframe::App for DtmGuiApp {
                 }
             }
             ActiveTab::Monitor => {
-                ui.heading("远端服务器资源与 Docker 容器 (Phase 1)");
+                ui.heading("远端服务器资源与 Docker 容器");
                 ui.separator();
-                ui.label("接入共享 SSH 会话后，将在此实时展示远端 CPU / 内存 / Swap / 磁盘与容器状态。");
+                ui.label("连接远端服务器后，将在此实时展示 CPU / 内存 / Swap / 磁盘趋势、容器级占用与 Docker 管控。");
             }
             ActiveTab::DataQuery => {
-                ui.heading("轻量级只读数据查看与外联联动 (Phase 2)");
+                ui.heading("轻量级只读数据查看与外联联动");
                 ui.separator();
                 ui.label("支持 PostgreSQL / Redis / Neo4j 只读查询、Snippets 收藏及外部客户端一键唤起。");
             }
             ActiveTab::Sync => {
-                ui.heading("Git 式手动数据同步 (Phase 2)");
+                ui.heading("Git 式手动数据同步");
                 ui.separator();
-                ui.label("支持 Pull / Push、覆盖前自动快照与异常善后清理。");
+                ui.label("支持 Pull / Push、覆盖前自动快照、本地快照空间统计与异常善后清理。");
             }
             ActiveTab::Agent => {
-                ui.heading("轻量级内置运维 Agent (Phase 3)");
+                ui.heading("轻量级内置运维 Agent");
                 ui.separator();
                 ui.label("白名单 Tool Calling + L1/L2/L3 分级审批弹窗。");
             }

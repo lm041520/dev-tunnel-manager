@@ -9,7 +9,7 @@ name = "dtm-daemon"
 path = "src/main.rs"
 
 [dependencies]
-dtm-common.workspace = true
+dtm-common = { workspace = true, features = ["tokio-codec"] }
 dtm-core.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -20,4 +20,3 @@ tray-icon.workspace = true
 anyhow.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-serde_json.workspace = true

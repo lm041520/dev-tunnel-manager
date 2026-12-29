@@ -1,0 +1,16 @@
+[package]
+name = "dtm-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "dtm"
+path = "src/main.rs"
+
+[dependencies]
+# CLI communicates exclusively with dtm-daemon via local IPC (no dtm-core or GUI dependencies).
+dtm-common = { workspace = true, features = ["tokio-codec"] }
+tokio.workspace = true
+interprocess.workspace = true
+anyhow.workspace = true

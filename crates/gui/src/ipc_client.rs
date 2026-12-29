@@ -2,14 +2,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender};
-use dtm_common::ipc::{IpcEvent, IpcRequest, IpcResponse, WireMessage};
+use dtm_common::codec::{read_frame, write_frame};
+use dtm_common::ipc::{ClientKind, IpcEvent, IpcRequest, IpcResponse, WireMessage};
+use dtm_common::IPC_PROTOCOL_VERSION;
 use interprocess::local_socket::tokio::prelude::*;
 use interprocess::local_socket::{GenericNamespaced, ToNsName};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
-
-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum DaemonUpdate {
@@ -58,11 +57,26 @@ async fn ipc_loop(
     loop {
         match connect_stream().await {
             Ok(stream) => {
-                let _ = upd_tx.send(DaemonUpdate::Connected);
-                ctx.request_repaint();
-
                 let mut reader = &stream;
                 let mut writer = &stream;
+
+                // Perform protocol version handshake before subscribing.
+                let hello = WireMessage::Request {
+                    id: next_id.fetch_add(1, Ordering::Relaxed),
+                    payload: IpcRequest::Hello {
+                        protocol_version: IPC_PROTOCOL_VERSION,
+                        client_kind: ClientKind::Gui,
+                    },
+                };
+                if let Err(err) = write_frame(&mut writer, &hello).await {
+                    let _ = upd_tx.send(DaemonUpdate::Disconnected(err.to_string()));
+                    ctx.request_repaint();
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    continue;
+                }
+
+                let _ = upd_tx.send(DaemonUpdate::Connected);
+                ctx.request_repaint();
 
                 // Request an initial full snapshot right after connecting.
                 let init_msg = WireMessage::Request {
@@ -133,30 +147,4 @@ async fn connect_stream() -> Result<interprocess::local_socket::tokio::Stream> {
         .context("Invalid IPC pipe name")?;
     let stream = interprocess::local_socket::tokio::Stream::connect(name).await?;
     Ok(stream)
-}
-
-async fn read_frame<R: AsyncReadExt + Unpin>(reader: &mut R) -> Result<Option<WireMessage>> {
-    let mut len_buf = [0u8; 4];
-    match reader.read_exact(&mut len_buf).await {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(err) => return Err(err.into()),
-    }
-    let len = u32::from_be_bytes(len_buf) as usize;
-    if len > MAX_FRAME_BYTES {
-        anyhow::bail!("IPC frame too large: {len} bytes");
-    }
-    let mut body = vec![0u8; len];
-    reader.read_exact(&mut body).await?;
-    let msg: WireMessage = serde_json::from_slice(&body)?;
-    Ok(Some(msg))
-}
-
-async fn write_frame<W: AsyncWriteExt + Unpin>(writer: &mut W, msg: &WireMessage) -> Result<()> {
-    let body = serde_json::to_vec(msg)?;
-    let len = (body.len() as u32).to_be_bytes();
-    writer.write_all(&len).await?;
-    writer.write_all(&body).await?;
-    writer.flush().await?;
-    Ok(())
 }

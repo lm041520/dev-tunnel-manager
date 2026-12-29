@@ -1,9 +1,13 @@
 pub mod agent;
+pub mod approval;
 pub mod db;
+pub mod env;
 pub mod facade;
 pub mod monitor;
 pub mod secrets;
+pub mod ssh;
 pub mod sync;
 pub mod tunnel;
 
+pub use approval::{ApprovalDecision, ApprovalGate, ApprovalRequest};
 pub use facade::CoreFacade;

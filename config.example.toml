@@ -1,0 +1,99 @@
+# DevTunnelManager Configuration Example
+# Copy to your platform config directory as `config.toml`:
+#   Windows: %APPDATA%\DevTunnelManager\config.toml
+#   macOS:   ~/Library/Application Support/io.dtm.DevTunnelManager/config.toml
+#   Linux:   ~/.config/devtunnelmanager/config.toml
+#
+# SECURITY NOTE:
+# Never store plaintext passwords, private key passphrases, or API keys in this file.
+# All sensitive credentials are referenced by logical key names (`*_secret_ref`) and
+# stored in the native OS credential vault via `keyring`.
+
+[ui]
+# "system" | "dark" | "light"
+theme = "system"
+# "zh_cn" | "en_us"
+language = "zh_cn"
+# Launch `dtm-daemon` automatically on OS login
+auto_launch = false
+
+[alerts]
+# Trigger a desktop alert when remote memory usage exceeds this percentage
+memory_warn_percent = 85.0
+# Minimum seconds between repeated alerts for the same condition
+cooldown_secs = 300
+# Background polling interval (seconds) for lightweight remote resource checks
+monitor_interval_secs = 5
+# Number of samples retained in memory for GUI sparklines (never persisted to disk)
+sparkline_history_points = 120
+
+[[profiles]]
+id = "dev-cloud"
+name = "Cloud Dev Server"
+host = "203.0.113.10"
+ssh_port = 22
+username = "ubuntu"
+# Optional bastion profile ID for ProxyJump (-J)
+# jump_host_profile_id = "bastion-prod"
+# Optional local project `.env` file for preflight verification and mode switching
+# env_file_path = "C:/Projects/my-app/.env"
+
+# Authentication options:
+#   { type = "ssh_agent" }
+#   { type = "private_key", path = "~/.ssh/id_ed25519", passphrase_secret_ref = "dev-key-pass" }
+#   { type = "password", password_secret_ref = "dev-ssh-pass" }
+[profiles.auth]
+type = "ssh_agent"
+
+# Non-secret `.env` overrides applied when switching to Cloud Base mode
+[profiles.env_cloud_overrides]
+DB_HOST = "127.0.0.1"
+DB_PORT = "5432"
+
+# Non-secret `.env` overrides applied when switching back to Local Docker mode
+[profiles.env_local_overrides]
+DB_HOST = "127.0.0.1"
+DB_PORT = "5432"
+
+[[profiles.tunnels]]
+id = "pg-main"
+name = "PostgreSQL"
+# "local" (-L) | "remote" (-R) | "dynamic_socks5" (-D)
+mode = "local"
+# "postgres" | "redis" | "neo4j_bolt" | "neo4j_http" | "socks5" | "custom"
+service = "postgres"
+local_host = "127.0.0.1"
+local_port = 5432
+remote_host = "127.0.0.1"
+remote_port = 5432
+auto_start = true
+linked_container = "postgres"
+auto_wake_container = true
+
+[[profiles.tunnels]]
+id = "redis-main"
+name = "Redis"
+mode = "local"
+service = "redis"
+local_host = "127.0.0.1"
+local_port = 6379
+remote_host = "127.0.0.1"
+remote_port = 6379
+auto_start = true
+linked_container = "redis"
+auto_wake_container = true
+
+[[profiles.tunnels]]
+id = "neo4j-bolt"
+name = "Neo4j Bolt"
+mode = "local"
+service = "neo4j_bolt"
+local_host = "127.0.0.1"
+local_port = 7687
+remote_host = "127.0.0.1"
+remote_port = 7687
+auto_start = false
+linked_container = "neo4j"
+auto_wake_container = true
+# Remind to stop the remote container after 120 minutes of zero tunnel traffic
+idle_remind_mins = 120

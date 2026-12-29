@@ -5,6 +5,7 @@ members = [
     "crates/core",
     "crates/daemon",
     "crates/gui",
+    "crates/cli",
 ]
 
 [workspace.package]
@@ -36,7 +37,7 @@ directories = "6.0"
 interprocess = { version = "2.2", features = ["tokio"] }
 crossbeam-channel = "0.5"
 
-# System & Security (Phase 1)
+# System & Security
 keyring = "3.6"
 listeners = "0.6"
 single-instance = "0.3"
@@ -44,10 +45,10 @@ notify-rust = "4.11"
 tray-icon = "0.20"
 open = "5.3"
 
-# SSH (Phase 1)
+# SSH
 russh = "0.50"
 
-# GUI (Strictly glow only — wgpu is explicitly disabled)
+# GUI (glow renderer only; wgpu is intentionally disabled to minimize memory footprint)
 eframe = { version = "0.31", default-features = false, features = ["glow", "accesskit", "x11", "wayland"] }
 egui = "0.31"
 egui_extras = "0.31"

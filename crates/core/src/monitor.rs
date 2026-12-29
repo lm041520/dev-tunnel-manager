@@ -1,2 +1,2 @@
-//! Remote server resource monitoring, Docker container control, and two-layer health probes.
-//! Scheduled for Phase 1 implementation on top of the shared `russh` session pool.
+//! Remote server resource monitoring, in-memory sparkline ring buffers, on-demand Docker
+//! container statistics, two-layer health probes, and environment preflight checks.

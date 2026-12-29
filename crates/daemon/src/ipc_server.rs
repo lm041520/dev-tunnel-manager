@@ -1,16 +1,15 @@
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use dtm_common::ipc::{IpcRequest, WireMessage};
+use dtm_common::codec::{read_frame, write_frame};
+use dtm_common::ipc::{ClientKind, IpcEvent, IpcRequest, WireMessage};
 use dtm_common::paths::ipc_socket_name;
 use dtm_core::CoreFacade;
 use interprocess::local_socket::tokio::prelude::*;
 use interprocess::local_socket::{GenericNamespaced, ListenerOptions, ToNsName};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
-
-const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
 pub async fn run_ipc_server(facade: Arc<CoreFacade>, shutdown: CancellationToken) -> Result<()> {
     let raw_name = dtm_common::IPC_PIPE_NAME;
@@ -61,14 +60,25 @@ async fn handle_client(
     let mut reader = &stream;
     let mut writer = &stream;
     let mut events_rx = facade.subscribe_events();
+    let mut subscribe_events = true;
 
     loop {
         tokio::select! {
             _ = shutdown.cancelled() => break,
-            event_res = events_rx.recv() => {
-                if let Ok(event) = event_res {
-                    let msg = WireMessage::Event { payload: event };
-                    write_frame(&mut writer, &msg).await?;
+            event_res = events_rx.recv(), if subscribe_events => {
+                match event_res {
+                    Ok(event) => {
+                        let msg = WireMessage::Event { payload: event };
+                        write_frame(&mut writer, &msg).await?;
+                    }
+                    Err(RecvError::Lagged(skipped)) => {
+                        warn!(skipped, "IPC client lagged behind broadcast buffer; requesting resync");
+                        let msg = WireMessage::Event {
+                            payload: IpcEvent::ResyncRequired,
+                        };
+                        write_frame(&mut writer, &msg).await?;
+                    }
+                    Err(RecvError::Closed) => break,
                 }
             }
             frame_res = read_frame(&mut reader) => {
@@ -76,6 +86,9 @@ async fn handle_client(
                     break;
                 };
                 if let WireMessage::Request { id, payload } = msg {
+                    if let IpcRequest::Hello { client_kind, .. } = &payload {
+                        subscribe_events = matches!(client_kind, ClientKind::Gui);
+                    }
                     let should_shutdown = matches!(payload, IpcRequest::ShutdownDaemon);
                     let resp = facade.handle_request(payload).await;
                     let reply = WireMessage::Response { id, payload: resp };
@@ -89,31 +102,5 @@ async fn handle_client(
         }
     }
 
-    Ok(())
-}
-
-async fn read_frame<R: AsyncReadExt + Unpin>(reader: &mut R) -> Result<Option<WireMessage>> {
-    let mut len_buf = [0u8; 4];
-    match reader.read_exact(&mut len_buf).await {
-        Ok(_) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(err) => return Err(err.into()),
-    }
-    let len = u32::from_be_bytes(len_buf) as usize;
-    if len > MAX_FRAME_BYTES {
-        anyhow::bail!("IPC frame too large: {len} bytes");
-    }
-    let mut body = vec![0u8; len];
-    reader.read_exact(&mut body).await?;
-    let msg: WireMessage = serde_json::from_slice(&body)?;
-    Ok(Some(msg))
-}
-
-async fn write_frame<W: AsyncWriteExt + Unpin>(writer: &mut W, msg: &WireMessage) -> Result<()> {
-    let body = serde_json::to_vec(msg)?;
-    let len = (body.len() as u32).to_be_bytes();
-    writer.write_all(&len).await?;
-    writer.write_all(&body).await?;
-    writer.flush().await?;
     Ok(())
 }
