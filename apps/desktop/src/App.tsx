@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   Terminal,
   Power,
+  Cpu,
 } from "lucide-react";
 import type {
   AgentConfig,
@@ -32,10 +33,12 @@ import type {
   EnvInspectionReport,
   ExternalToolsConfig,
   FullSnapshot,
+  LocalServiceConfig,
   PreflightReport,
   QuerySnippet,
   ServerProfile,
   SyncDirection,
+  TunnelPreset,
   TunnelRule,
 } from "./types";
 import { getDaemonStatus, ipcCall, onDaemonEvent, onDaemonStatus } from "./lib/ipc";
@@ -45,12 +48,13 @@ import { MemoryDrawer } from "./components/MemoryDrawer";
 import { TerminalDrawer } from "./components/TerminalDrawer";
 import { OverviewView } from "./views/OverviewView";
 import { DockerView } from "./views/DockerView";
+import { LocalServicesView } from "./views/LocalServicesView";
 import { DiagnosticsView } from "./views/DiagnosticsView";
 import { DataQueryView } from "./views/DataQueryView";
 import { SyncView } from "./views/SyncView";
 import { AgentView } from "./views/AgentView";
 
-type TabId = "overview" | "docker" | "diagnostics" | "data" | "sync" | "agent";
+type TabId = "overview" | "local" | "docker" | "diagnostics" | "data" | "sync" | "agent";
 
 const EMPTY_SNAPSHOT: FullSnapshot = {
   config: {
@@ -63,6 +67,7 @@ const EMPTY_SNAPSHOT: FullSnapshot = {
       model: "deepseek-flash",
       max_tool_steps: 6,
     },
+    local_services: [],
   },
   tunnels: [],
   metrics: [],
@@ -78,6 +83,9 @@ const EMPTY_SNAPSHOT: FullSnapshot = {
   query_history: [],
   custom_container_groups: {},
   container_group_overrides: {},
+  local_services_runtime: [],
+  cloud_checkpoints: {},
+  cloud_checkpoint_progress: null,
 };
 
 export const App: React.FC = () => {
@@ -106,6 +114,7 @@ export const App: React.FC = () => {
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
+  const [localServiceLogs, setLocalServiceLogs] = useState<Record<string, string[]>>({});
 
   // Add server profile form
   const [srvName, setSrvName] = useState("");
@@ -225,6 +234,37 @@ export const App: React.FC = () => {
           case "idle_container_reminder":
             showToast(`容器 ${ev.container_name} 已空闲 ${ev.idle_mins} 分钟，可停止释放内存`);
             break;
+          case "local_service_status_changed":
+            setSnapshot((prev) => {
+              const idx = prev.local_services_runtime.findIndex((s) => s.id === ev.id);
+              const next = [...prev.local_services_runtime];
+              if (idx >= 0) next[idx] = ev;
+              else next.push(ev);
+              return { ...prev, local_services_runtime: next };
+            });
+            break;
+          case "local_service_log_line":
+            setLocalServiceLogs((prev) => {
+              const existing = prev[ev.service_id] ?? [];
+              const next =
+                existing.length >= 600
+                  ? [...existing.slice(existing.length - 599), ev.line]
+                  : [...existing, ev.line];
+              return { ...prev, [ev.service_id]: next };
+            });
+            break;
+          case "cloud_checkpoint_progress_updated":
+            setSnapshot((prev) => ({ ...prev, cloud_checkpoint_progress: ev }));
+            break;
+          case "cloud_checkpoints_updated":
+            setSnapshot((prev) => ({
+              ...prev,
+              cloud_checkpoints: {
+                ...prev.cloud_checkpoints,
+                [ev.profile_id]: ev.items,
+              },
+            }));
+            break;
           case "resync_required":
             fetchSnapshot();
             break;
@@ -271,6 +311,10 @@ export const App: React.FC = () => {
 
   const activeTunnelsCount = snapshot.tunnels.filter(
     (t) => t.state.state === "connected"
+  ).length;
+
+  const runningLocalCount = snapshot.local_services_runtime.filter(
+    (s) => s.state.state === "running" || s.state.state === "starting"
   ).length;
 
   const memPct =
@@ -470,6 +514,7 @@ export const App: React.FC = () => {
                 工作区
               </div>
               {navItem("overview", "总览与隧道", LayoutGrid, activeTunnelsCount)}
+              {navItem("local", "本地服务", Cpu, runningLocalCount)}
               {navItem("docker", "容器与磁盘", Layers, snapshot.containers.length)}
               {navItem("diagnostics", "诊断日志", ListTree)}
             </div>
@@ -589,7 +634,43 @@ export const App: React.FC = () => {
               onStopTunnel={(pid, tid) =>
                 callAction({ type: "stop_tunnel", profile_id: pid, tunnel_id: tid })
               }
-              onStopAll={() => callAction({ type: "stop_all_tunnels" }, "已断开全部隧道")}
+              onStopAll={(pauseContainers) => {
+                if (!activeProfile) {
+                  callAction({ type: "stop_all_tunnels" }, "已断开全部隧道");
+                  return;
+                }
+                if (pauseContainers) showToast("正在断开隧道并暂停关联云端容器...");
+                callAction(
+                  {
+                    type: "stop_all_with_containers",
+                    profile_id: activeProfile.id,
+                    pause_containers: pauseContainers,
+                  },
+                  pauseContainers ? "收工完成：已断隧道并暂停云端容器" : "已断开全部隧道"
+                );
+              }}
+              onStartPreset={async (pid, presetId) => {
+                showToast("正在按场景批量启动隧道与容器...");
+                await callAction(
+                  { type: "start_preset", profile_id: pid, preset_id: presetId },
+                  "场景已全部启动就绪"
+                );
+                fetchSnapshot();
+              }}
+              onUpsertPreset={async (pid, preset: TunnelPreset) => {
+                await callAction(
+                  { type: "upsert_preset", profile_id: pid, preset },
+                  `已保存场景「${preset.name}」`
+                );
+                fetchSnapshot();
+              }}
+              onDeletePreset={async (pid, presetId) => {
+                await callAction(
+                  { type: "delete_preset", profile_id: pid, preset_id: presetId },
+                  "已删除场景预设"
+                );
+                fetchSnapshot();
+              }}
               onPreflight={async (pid) => {
                 showToast("正在执行 5 步环境自检...");
                 const r = await callAction({ type: "run_preflight", profile_id: pid });
@@ -622,6 +703,60 @@ export const App: React.FC = () => {
                   "已删除转发规则"
                 );
                 fetchSnapshot();
+              }}
+            />
+          )}
+
+          {activeTab === "local" && (
+            <LocalServicesView
+              services={snapshot.config.local_services ?? []}
+              runtimes={snapshot.local_services_runtime ?? []}
+              liveLogs={localServiceLogs}
+              onStartService={(id) =>
+                callAction({ type: "start_local_service", service_id: id })
+              }
+              onStopService={(id) =>
+                callAction({ type: "stop_local_service", service_id: id })
+              }
+              onRestartService={(id) =>
+                callAction({ type: "restart_local_service", service_id: id }, "服务已重启")
+              }
+              onStartGroup={(group) =>
+                callAction({ type: "start_local_group", group }, `已启动分组「${group}」`)
+              }
+              onStopGroup={(group) =>
+                callAction({ type: "stop_local_group", group }, `已停止分组「${group}」`)
+              }
+              onStopAll={() =>
+                callAction({ type: "stop_all_local_services" }, "已停止全部本地服务")
+              }
+              onUpsertService={async (service: LocalServiceConfig) => {
+                await callAction(
+                  { type: "upsert_local_service", service },
+                  `已保存本地服务「${service.name}」`
+                );
+                fetchSnapshot();
+              }}
+              onDeleteService={async (id) => {
+                await callAction(
+                  { type: "delete_local_service", service_id: id },
+                  "已删除本地服务"
+                );
+                fetchSnapshot();
+              }}
+              onFetchLogs={async (id) => {
+                const r = await callAction({
+                  type: "get_local_service_logs",
+                  service_id: id,
+                  tail: 400,
+                });
+                if (r?.type === "local_service_logs") {
+                  setLocalServiceLogs((prev) => ({ ...prev, [id]: r.lines }));
+                }
+              }}
+              onClearLogs={async (id) => {
+                await callAction({ type: "clear_local_service_logs", service_id: id });
+                setLocalServiceLogs((prev) => ({ ...prev, [id]: [] }));
               }}
             />
           )}
@@ -797,6 +932,10 @@ export const App: React.FC = () => {
               profile={activeProfile}
               progress={snapshot.sync_progress}
               snapshotStats={snapshot.snapshot_stats}
+              cloudCheckpoints={
+                activeProfile ? snapshot.cloud_checkpoints[activeProfile.id] ?? [] : []
+              }
+              cloudProgress={snapshot.cloud_checkpoint_progress}
               onStartSync={(pid, direction: SyncDirection, pg, neo4j, redis) =>
                 callAction(
                   {
@@ -825,6 +964,52 @@ export const App: React.FC = () => {
                 fetchSnapshot();
               }}
               onRefresh={fetchSnapshot}
+              onListCheckpoints={async (pid) => {
+                const r = await callAction({ type: "list_cloud_checkpoints", profile_id: pid });
+                if (r?.type === "cloud_checkpoints") {
+                  setSnapshot((prev) => ({
+                    ...prev,
+                    cloud_checkpoints: { ...prev.cloud_checkpoints, [pid]: r.items },
+                  }));
+                }
+              }}
+              onCreateCheckpoint={async (pid, name, note, includePg, includeNeo4j) => {
+                showToast(`正在云端创建实验快照「${name}」...`);
+                const r = await callAction(
+                  {
+                    type: "create_cloud_checkpoint",
+                    profile_id: pid,
+                    name,
+                    note,
+                    include_postgres: includePg,
+                    include_neo4j: includeNeo4j,
+                  },
+                  `云端实验快照「${name}」创建成功`
+                );
+                if (r) fetchSnapshot();
+              }}
+              onRestoreCheckpoint={async (pid, ckptId) => {
+                showToast("正在云端回滚实验快照...");
+                const r = await callAction(
+                  {
+                    type: "restore_cloud_checkpoint",
+                    profile_id: pid,
+                    checkpoint_id: ckptId,
+                  },
+                  "已成功回滚云端数据库并重新就绪"
+                );
+                if (r) fetchSnapshot();
+              }}
+              onDeleteCheckpoint={async (pid, ckptId) => {
+                await callAction(
+                  {
+                    type: "delete_cloud_checkpoint",
+                    profile_id: pid,
+                    checkpoint_id: ckptId,
+                  },
+                  "已删除云端快照"
+                );
+              }}
               onToast={showToast}
             />
           )}
@@ -1157,6 +1342,7 @@ export const App: React.FC = () => {
                     remote_neo4j_container: "neo4j",
                     daily_readonly_backup: false,
                   },
+                  presets: [],
                 };
                 await callAction({ type: "upsert_profile", profile }, "已保存服务器配置");
                 setSelectedProfileId(id);

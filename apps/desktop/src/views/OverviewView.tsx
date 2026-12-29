@@ -9,12 +9,17 @@ import {
   Download,
   Trash2,
   Plug,
+  Play,
+  Layers,
+  ChevronDown,
+  MoonStar,
 } from "lucide-react";
 import type {
   ForwardMode,
   ServerMetrics,
   ServerProfile,
   ServiceKind,
+  TunnelPreset,
   TunnelRule,
   TunnelRuntimeStatus,
 } from "../types";
@@ -29,7 +34,10 @@ interface OverviewViewProps {
   tunnels: TunnelRuntimeStatus[];
   onStartTunnel: (profileId: string, tunnelId: string) => void;
   onStopTunnel: (profileId: string, tunnelId: string) => void;
-  onStopAll: () => void;
+  onStopAll: (pauseContainers: boolean) => void;
+  onStartPreset: (profileId: string, presetId: string) => void;
+  onUpsertPreset: (profileId: string, preset: TunnelPreset) => void;
+  onDeletePreset: (profileId: string, presetId: string) => void;
   onPreflight: (profileId: string) => void;
   onTestConn: (profileId: string) => void;
   onOpenTerminal: (profileId: string) => void;
@@ -60,6 +68,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onStartTunnel,
   onStopTunnel,
   onStopAll,
+  onStartPreset,
+  onUpsertPreset,
+  onDeletePreset,
   onPreflight,
   onTestConn,
   onOpenTerminal,
@@ -75,6 +86,26 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [remotePort, setRemotePort] = useState("5432");
   const [linkedContainer, setLinkedContainer] = useState("");
   const [autoWake, setAutoWake] = useState(true);
+
+  const [stopMenuOpen, setStopMenuOpen] = useState(false);
+  const [presetModalOpen, setPresetModalOpen] = useState(false);
+  const [presetName, setPresetName] = useState("");
+  const [presetDesc, setPresetDesc] = useState("");
+  const [presetTunnelIds, setPresetTunnelIds] = useState<string[]>([]);
+
+  const submitPreset = () => {
+    if (!profile || !presetName.trim() || presetTunnelIds.length === 0) return;
+    onUpsertPreset(profile.id, {
+      id: `preset-${Date.now()}`,
+      name: presetName.trim(),
+      description: presetDesc.trim(),
+      tunnel_ids: presetTunnelIds,
+    });
+    setPresetModalOpen(false);
+    setPresetName("");
+    setPresetDesc("");
+    setPresetTunnelIds([]);
+  };
 
   const cpu = metrics?.cpu_percent ?? 0;
   const cpuPts = metrics?.trend.map((t) => t.cpu_percent) ?? [];
@@ -143,13 +174,52 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               </button>
             </>
           )}
-          <button
-            onClick={onStopAll}
-            className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
-          >
-            <Power className="w-3.5 h-3.5" />
-            断开全部
-          </button>
+          <div className="relative">
+            <button
+              onClick={() => setStopMenuOpen((v) => !v)}
+              className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
+            >
+              <Power className="w-3.5 h-3.5" />
+              收工 / 断开
+              <ChevronDown className="w-3.5 h-3.5 opacity-70" />
+            </button>
+            {stopMenuOpen && (
+              <>
+                <div
+                  className="fixed inset-0 z-20"
+                  onClick={() => setStopMenuOpen(false)}
+                />
+                <div className="absolute right-0 mt-1.5 w-56 rounded-xl bg-[var(--card)] border border-[var(--border-strong)] shadow-xl p-1.5 z-30 space-y-0.5">
+                  <button
+                    onClick={() => {
+                      setStopMenuOpen(false);
+                      onStopAll(false);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg text-[12.5px] hover:bg-[var(--hover)] flex items-center gap-2 transition cursor-pointer"
+                  >
+                    <Power className="w-3.5 h-3.5 text-rose-500 shrink-0" />
+                    <div>
+                      <div className="font-medium text-[var(--text-primary)]">仅断开全部隧道</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">保留云端容器运行</div>
+                    </div>
+                  </button>
+                  <button
+                    onClick={() => {
+                      setStopMenuOpen(false);
+                      onStopAll(true);
+                    }}
+                    className="w-full text-left px-3 py-2 rounded-lg text-[12.5px] hover:bg-rose-500/10 flex items-center gap-2 transition cursor-pointer"
+                  >
+                    <MoonStar className="w-3.5 h-3.5 text-rose-600 shrink-0" />
+                    <div>
+                      <div className="font-medium text-rose-600">一键收工（含停容器）</div>
+                      <div className="text-[11px] text-[var(--text-muted)]">断隧道并暂停关联云端容器</div>
+                    </div>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </div>
 
@@ -270,6 +340,49 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 新增转发
               </button>
             </div>
+          </div>
+
+          {/* Scene Presets Quick Launch Bar */}
+          <div className="flex items-center gap-2 flex-wrap text-[12px]">
+            <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
+              <Layers className="w-3.5 h-3.5" />
+              场景快启：
+            </span>
+            {(profile.presets ?? []).map((pr) => (
+              <div
+                key={pr.id}
+                className="group/pr inline-flex items-center rounded-full liquid-glass hover:border-[var(--border-strong)] transition"
+              >
+                <button
+                  onClick={() => onStartPreset(profile.id, pr.id)}
+                  title={pr.description || `一键开启 ${pr.tunnel_ids.length} 条隧道并唤醒关联容器`}
+                  className="inline-flex items-center gap-1.5 pl-3 pr-2.5 py-1 text-[var(--text-primary)] font-medium cursor-pointer"
+                >
+                  <Play className="w-3 h-3 text-emerald-500 fill-emerald-500" />
+                  <span>{pr.name}</span>
+                  <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                    ({pr.tunnel_ids.length})
+                  </span>
+                </button>
+                <button
+                  onClick={() => onDeletePreset(profile.id, pr.id)}
+                  title="删除场景"
+                  className="pr-2 pl-0.5 py-1 text-[var(--text-muted)] hover:text-rose-500 opacity-0 group-hover/pr:opacity-100 transition cursor-pointer"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+            <button
+              onClick={() => {
+                setPresetTunnelIds(profile.tunnels.map((t) => t.id));
+                setPresetModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer font-medium"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              新建场景
+            </button>
           </div>
 
           <div className="grid grid-cols-2 gap-3.5">
@@ -489,6 +602,86 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
             >
               保存规则
+            </button>
+          </div>
+        </div>
+      </Modal>
+      {/* Add Scene Preset Modal */}
+      <Modal
+        open={presetModalOpen}
+        onClose={() => setPresetModalOpen(false)}
+        title="新建一键开工场景"
+        subtitle="勾选该场景需要同时拉起的隧道规则（自动按规则唤醒对应云端容器）"
+      >
+        <div className="space-y-3.5 text-[12.5px]">
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">场景名称</label>
+            <input
+              value={presetName}
+              onChange={(e) => setPresetName(e.target.value)}
+              placeholder="例如：轻量开发（不含 ES） / 全量联调"
+              className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
+            />
+          </div>
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">备注说明（可选）</label>
+            <input
+              value={presetDesc}
+              onChange={(e) => setPresetDesc(e.target.value)}
+              placeholder="例如：只启动 PG + Neo4j + Redis，节省内存"
+              className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none"
+            />
+          </div>
+          <div className="space-y-1.5">
+            <label className="block text-[var(--text-secondary)]">包含的隧道规则</label>
+            <div className="space-y-1.5 max-h-[200px] overflow-y-auto">
+              {(profile?.tunnels ?? []).map((rule) => {
+                const checked = presetTunnelIds.includes(rule.id);
+                return (
+                  <label
+                    key={rule.id}
+                    className={`flex items-center justify-between px-3 py-2 rounded-lg border cursor-pointer transition ${
+                      checked
+                        ? "bg-[var(--accent)]/10 border-[var(--accent)]/35"
+                        : "nordic-subtle border-transparent"
+                    }`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setPresetTunnelIds((prev) =>
+                            checked
+                              ? prev.filter((id) => id !== rule.id)
+                              : [...prev, rule.id]
+                          )
+                        }
+                      />
+                      <span className="font-medium">{rule.name}</span>
+                    </div>
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                      :{rule.local_port}
+                      {rule.linked_container ? ` · ${rule.linked_container}` : ""}
+                    </span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
+            <button
+              onClick={() => setPresetModalOpen(false)}
+              className="px-3.5 py-1.5 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              disabled={!presetName.trim() || presetTunnelIds.length === 0}
+              onClick={submitPreset}
+              className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium disabled:opacity-50 cursor-pointer"
+            >
+              保存场景
             </button>
           </div>
         </div>

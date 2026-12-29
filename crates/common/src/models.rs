@@ -322,6 +322,53 @@ pub struct QueryHistoryEntry {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LocalServiceState {
+    Stopped,
+    Starting,
+    Running,
+    Exited { code: Option<i32> },
+    Error { message: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalServiceRuntimeStatus {
+    pub id: String,
+    pub state: LocalServiceState,
+    pub pid: Option<u32>,
+    pub port_ready: Option<bool>,
+    pub started_at: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub log_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudCheckpointInfo {
+    pub id: String,
+    pub profile_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub note: String,
+    pub created_at: DateTime<Utc>,
+    pub pg_container: Option<String>,
+    pub pg_database: Option<String>,
+    pub pg_size_bytes: u64,
+    pub neo4j_container: Option<String>,
+    pub neo4j_size_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudCheckpointProgress {
+    pub profile_id: String,
+    pub action: String,
+    pub message: String,
+    pub percent: f32,
+    pub is_running: bool,
+    pub updated_at: DateTime<Utc>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FullSnapshot {
     pub config: AppConfig,
@@ -349,6 +396,14 @@ pub struct FullSnapshot {
     #[serde(default)]
     pub container_group_overrides:
         std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    /// Runtime status of daemon-managed local development processes.
+    #[serde(default)]
+    pub local_services_runtime: Vec<LocalServiceRuntimeStatus>,
+    /// Remote server-side experiment checkpoints keyed by `profile_id`.
+    #[serde(default)]
+    pub cloud_checkpoints: std::collections::HashMap<String, Vec<CloudCheckpointInfo>>,
+    #[serde(default)]
+    pub cloud_checkpoint_progress: Option<CloudCheckpointProgress>,
     pub daemon_started_at: Option<DateTime<Utc>>,
 }
 

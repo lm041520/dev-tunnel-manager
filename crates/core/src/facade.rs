@@ -16,10 +16,12 @@ use tokio::sync::{broadcast, oneshot, RwLock};
 use tracing::{info, warn};
 
 use crate::agent::OpsAgentService;
+use crate::checkpoint::CloudCheckpointManager;
 use crate::db::DbQueryService;
 use crate::env::{import_from_env_file, inspect_env_file, switch_env_mode};
 use crate::memory::MemoryStore;
 use crate::monitor::MonitorService;
+use crate::runner::{validate_local_service, LocalRunnerManager};
 use crate::secrets::SecretStore;
 use crate::ssh::{
     import_ssh_config, open_system_ssh_terminal, HostKeyConfirmFn, HostKeyPromptInfo,
@@ -50,6 +52,8 @@ pub struct CoreFacade {
     sync: Arc<SyncService>,
     agent: Arc<OpsAgentService>,
     terminals: TerminalManager,
+    runner: LocalRunnerManager,
+    checkpoints: CloudCheckpointManager,
     store: Arc<StateStore>,
     memory: Arc<MemoryStore>,
     secrets: Arc<SecretStore>,
@@ -148,6 +152,8 @@ impl CoreFacade {
             sync,
             agent,
             terminals: TerminalManager::new(),
+            runner: LocalRunnerManager::new(),
+            checkpoints: CloudCheckpointManager::new(),
             store,
             memory,
             secrets: Arc::new(SecretStore::new()),
@@ -421,6 +427,9 @@ impl CoreFacade {
                 .store
                 .list_container_group_overrides()
                 .unwrap_or_default(),
+            local_services_runtime: self.runner.snapshot_statuses().await,
+            cloud_checkpoints: self.checkpoints.cached_all().await,
+            cloud_checkpoint_progress: self.checkpoints.current_progress().await,
             daemon_started_at: Some(self.started_at),
         }
     }
@@ -597,7 +606,9 @@ impl CoreFacade {
                 profile_id,
                 tunnel_id,
             } => {
-                self.tunnels.stop_tunnel(&profile_id, &tunnel_id).await;
+                self.tunnels
+                    .stop_tunnel(&profile_id, &tunnel_id, &self.events_tx)
+                    .await;
                 self.push_diagnostic(
                     DiagnosticLevel::Info,
                     "tunnel",
@@ -607,10 +618,450 @@ impl CoreFacade {
                 IpcResponse::Ok
             }
             IpcRequest::StopAllTunnels => {
-                self.tunnels.stop_all().await;
+                self.tunnels.stop_all(&self.events_tx).await;
                 self.push_diagnostic(DiagnosticLevel::Info, "tunnel", "Stopped all active tunnels")
                     .await;
                 IpcResponse::Ok
+            }
+            IpcRequest::StopAllWithContainers {
+                profile_id,
+                pause_containers,
+            } => {
+                self.tunnels.stop_all(&self.events_tx).await;
+                if pause_containers {
+                    let (profile, all_profiles) = {
+                        let cfg = self.config.read().await;
+                        let Some(p) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                        else {
+                            return IpcResponse::Error {
+                                message: format!("Profile not found: {profile_id}"),
+                            };
+                        };
+                        (p, cfg.profiles.clone())
+                    };
+                    let mut seen = std::collections::HashSet::new();
+                    let containers: Vec<String> = profile
+                        .tunnels
+                        .iter()
+                        .filter_map(|t| t.linked_container.clone())
+                        .filter(|c| !c.trim().is_empty() && seen.insert(c.clone()))
+                        .collect();
+
+                    let mut stopped_count = 0usize;
+                    let mut errors = Vec::new();
+                    for cname in containers {
+                        match self
+                            .monitor
+                            .docker_action(
+                                &profile,
+                                &all_profiles,
+                                &self.ssh_pool,
+                                &self.secrets,
+                                &cname,
+                                dtm_common::ipc::DockerOp::Stop,
+                            )
+                            .await
+                        {
+                            Ok(_) => stopped_count += 1,
+                            Err(e) => errors.push(format!("{cname}: {e:#}")),
+                        }
+                    }
+                    self.push_diagnostic(
+                        if errors.is_empty() {
+                            DiagnosticLevel::Info
+                        } else {
+                            DiagnosticLevel::Warn
+                        },
+                        "tunnel",
+                        format!(
+                            "收工完成：已断开全部隧道，暂停 {stopped_count} 个远端容器{}",
+                            if errors.is_empty() {
+                                String::new()
+                            } else {
+                                format!("（部分异常: {}）", errors.join("; "))
+                            }
+                        ),
+                    )
+                    .await;
+                    if !errors.is_empty() && stopped_count == 0 {
+                        return IpcResponse::Error {
+                            message: format!("暂停容器失败: {}", errors.join("; ")),
+                        };
+                    }
+                } else {
+                    self.push_diagnostic(
+                        DiagnosticLevel::Info,
+                        "tunnel",
+                        "Stopped all active tunnels",
+                    )
+                    .await;
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::StartPreset {
+                profile_id,
+                preset_id,
+            } => {
+                let tunnel_ids = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id) else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    let Some(preset) = profile.presets.iter().find(|pr| pr.id == preset_id) else {
+                        return IpcResponse::Error {
+                            message: format!("场景预设不存在: {preset_id}"),
+                        };
+                    };
+                    preset.tunnel_ids.clone()
+                };
+
+                let mut failed = Vec::new();
+                for tid in tunnel_ids {
+                    match self
+                        .handle_request_boxed(IpcRequest::StartTunnel {
+                            profile_id: profile_id.clone(),
+                            tunnel_id: tid.clone(),
+                        })
+                        .await
+                    {
+                        IpcResponse::Ok => {}
+                        IpcResponse::PortConflict(c) => {
+                            failed.push(format!(
+                                "{tid}: 端口 {} 被 {} (PID {}) 占用",
+                                c.port, c.process_name, c.pid
+                            ));
+                        }
+                        IpcResponse::Error { message } => {
+                            failed.push(format!("{tid}: {message}"));
+                        }
+                        _ => {}
+                    }
+                }
+                if failed.is_empty() {
+                    self.push_diagnostic(
+                        DiagnosticLevel::Info,
+                        "tunnel",
+                        format!("场景预设 '{preset_id}' 启动完成"),
+                    )
+                    .await;
+                    IpcResponse::Ok
+                } else {
+                    IpcResponse::Error {
+                        message: format!("部分隧道启动失败: {}", failed.join(" | ")),
+                    }
+                }
+            }
+            IpcRequest::UpsertPreset { profile_id, preset } => {
+                let mut cfg = self.config.write().await;
+                let Some(profile) = cfg.profiles.iter_mut().find(|p| p.id == profile_id) else {
+                    return IpcResponse::Error {
+                        message: format!("Profile not found: {profile_id}"),
+                    };
+                };
+                if let Some(existing) = profile.presets.iter_mut().find(|pr| pr.id == preset.id) {
+                    *existing = preset;
+                } else {
+                    profile.presets.push(preset);
+                }
+                if let Err(err) = Self::write_config_atomic(&self.paths.config_file, &cfg) {
+                    return IpcResponse::Error {
+                        message: format!("保存场景预设失败: {err:#}"),
+                    };
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::DeletePreset {
+                profile_id,
+                preset_id,
+            } => {
+                let mut cfg = self.config.write().await;
+                let Some(profile) = cfg.profiles.iter_mut().find(|p| p.id == profile_id) else {
+                    return IpcResponse::Error {
+                        message: format!("Profile not found: {profile_id}"),
+                    };
+                };
+                profile.presets.retain(|pr| pr.id != preset_id);
+                if let Err(err) = Self::write_config_atomic(&self.paths.config_file, &cfg) {
+                    return IpcResponse::Error {
+                        message: format!("保存配置失败: {err:#}"),
+                    };
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::UpsertLocalService { service } => {
+                if let Err(err) = validate_local_service(&service) {
+                    return IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    };
+                }
+                let mut cfg = self.config.write().await;
+                if let Some(existing) = cfg
+                    .local_services
+                    .iter_mut()
+                    .find(|s| s.id == service.id)
+                {
+                    *existing = service;
+                } else {
+                    cfg.local_services.push(service);
+                }
+                if let Err(err) = Self::write_config_atomic(&self.paths.config_file, &cfg) {
+                    return IpcResponse::Error {
+                        message: format!("保存本地服务失败: {err:#}"),
+                    };
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::DeleteLocalService { service_id } => {
+                self.runner.remove_service(&service_id, &self.events_tx).await;
+                let mut cfg = self.config.write().await;
+                cfg.local_services.retain(|s| s.id != service_id);
+                if let Err(err) = Self::write_config_atomic(&self.paths.config_file, &cfg) {
+                    return IpcResponse::Error {
+                        message: format!("保存配置失败: {err:#}"),
+                    };
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::StartLocalService { service_id } => {
+                let svc = {
+                    let cfg = self.config.read().await;
+                    cfg.local_services
+                        .iter()
+                        .find(|s| s.id == service_id)
+                        .cloned()
+                };
+                let Some(svc) = svc else {
+                    return IpcResponse::Error {
+                        message: format!("本地服务不存在: {service_id}"),
+                    };
+                };
+                match self.runner.start_service(&svc, &self.events_tx).await {
+                    Ok(_) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::StopLocalService { service_id } => {
+                match self.runner.stop_service(&service_id, &self.events_tx).await {
+                    Ok(_) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::RestartLocalService { service_id } => {
+                let svc = {
+                    let cfg = self.config.read().await;
+                    cfg.local_services
+                        .iter()
+                        .find(|s| s.id == service_id)
+                        .cloned()
+                };
+                let Some(svc) = svc else {
+                    return IpcResponse::Error {
+                        message: format!("本地服务不存在: {service_id}"),
+                    };
+                };
+                match self.runner.restart_service(&svc, &self.events_tx).await {
+                    Ok(_) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::StartLocalGroup { group } => {
+                let services: Vec<_> = {
+                    let cfg = self.config.read().await;
+                    cfg.local_services
+                        .iter()
+                        .filter(|s| s.group == group)
+                        .cloned()
+                        .collect()
+                };
+                let mut errors = Vec::new();
+                for svc in services {
+                    if let Err(err) = self.runner.start_service(&svc, &self.events_tx).await {
+                        errors.push(format!("{}: {err:#}", svc.name));
+                    }
+                }
+                if errors.is_empty() {
+                    IpcResponse::Ok
+                } else {
+                    IpcResponse::Error {
+                        message: errors.join(" | "),
+                    }
+                }
+            }
+            IpcRequest::StopLocalGroup { group } => {
+                let ids: Vec<String> = {
+                    let cfg = self.config.read().await;
+                    cfg.local_services
+                        .iter()
+                        .filter(|s| s.group == group)
+                        .map(|s| s.id.clone())
+                        .collect()
+                };
+                for id in ids {
+                    let _ = self.runner.stop_service(&id, &self.events_tx).await;
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::StopAllLocalServices => {
+                self.runner.stop_all(&self.events_tx).await;
+                IpcResponse::Ok
+            }
+            IpcRequest::GetLocalServiceLogs { service_id, tail } => {
+                let lines = self.runner.get_logs(&service_id, tail).await;
+                IpcResponse::LocalServiceLogs { service_id, lines }
+            }
+            IpcRequest::ClearLocalServiceLogs { service_id } => {
+                self.runner.clear_logs(&service_id).await;
+                IpcResponse::Ok
+            }
+            IpcRequest::ListCloudCheckpoints { profile_id } => {
+                let (profile, all_profiles) = {
+                    let cfg = self.config.read().await;
+                    let Some(p) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned() else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (p, cfg.profiles.clone())
+                };
+                match self
+                    .checkpoints
+                    .list_checkpoints(
+                        &profile,
+                        &all_profiles,
+                        &self.secrets,
+                        &self.ssh_pool,
+                        &self.events_tx,
+                    )
+                    .await
+                {
+                    Ok(items) => IpcResponse::CloudCheckpoints { profile_id, items },
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::CreateCloudCheckpoint {
+                profile_id,
+                name,
+                note,
+                include_postgres,
+                include_neo4j,
+            } => {
+                let (profile, all_profiles) = {
+                    let cfg = self.config.read().await;
+                    let Some(p) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned() else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (p, cfg.profiles.clone())
+                };
+                match self
+                    .checkpoints
+                    .create_checkpoint(
+                        &profile,
+                        &all_profiles,
+                        &self.secrets,
+                        &self.ssh_pool,
+                        &self.events_tx,
+                        &name,
+                        &note,
+                        include_postgres,
+                        include_neo4j,
+                    )
+                    .await
+                {
+                    Ok(item) => {
+                        self.push_diagnostic(
+                            DiagnosticLevel::Info,
+                            "checkpoint",
+                            format!("已创建云端实验快照 '{}' ({})", item.name, item.id),
+                        )
+                        .await;
+                        IpcResponse::CloudCheckpointCreated { item }
+                    }
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::RestoreCloudCheckpoint {
+                profile_id,
+                checkpoint_id,
+            } => {
+                let (profile, all_profiles) = {
+                    let cfg = self.config.read().await;
+                    let Some(p) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned() else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (p, cfg.profiles.clone())
+                };
+                match self
+                    .checkpoints
+                    .restore_checkpoint(
+                        &profile,
+                        &all_profiles,
+                        &self.secrets,
+                        &self.ssh_pool,
+                        &self.events_tx,
+                        &checkpoint_id,
+                    )
+                    .await
+                {
+                    Ok(item) => {
+                        self.push_diagnostic(
+                            DiagnosticLevel::Info,
+                            "checkpoint",
+                            format!("已回滚云端数据库到实验快照 '{}'", item.name),
+                        )
+                        .await;
+                        IpcResponse::Ok
+                    }
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::DeleteCloudCheckpoint {
+                profile_id,
+                checkpoint_id,
+            } => {
+                let (profile, all_profiles) = {
+                    let cfg = self.config.read().await;
+                    let Some(p) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned() else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    (p, cfg.profiles.clone())
+                };
+                match self
+                    .checkpoints
+                    .delete_checkpoint(
+                        &profile,
+                        &all_profiles,
+                        &self.secrets,
+                        &self.ssh_pool,
+                        &self.events_tx,
+                        &checkpoint_id,
+                    )
+                    .await
+                {
+                    Ok(_) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
             }
             IpcRequest::TestConnection { profile_id } => {
                 let (profile, all_profiles) = {
@@ -745,7 +1196,7 @@ impl CoreFacade {
                 match switch_env_mode(&profile, to_cloud) {
                     Ok(keys_count) => {
                         if !to_cloud {
-                            self.tunnels.stop_all().await;
+                            self.tunnels.stop_all(&self.events_tx).await;
                         }
                         self.push_diagnostic(
                             DiagnosticLevel::Info,
@@ -1378,7 +1829,9 @@ impl CoreFacade {
                 profile_id,
                 tunnel_id,
             } => {
-                self.tunnels.stop_tunnel(&profile_id, &tunnel_id).await;
+                self.tunnels
+                    .stop_tunnel(&profile_id, &tunnel_id, &self.events_tx)
+                    .await;
                 let mut cfg = self.config.write().await;
                 let Some(profile) = cfg.profiles.iter_mut().find(|p| p.id == profile_id) else {
                     return IpcResponse::Error {
@@ -1475,9 +1928,10 @@ impl CoreFacade {
     }
 
     pub async fn shutdown(&self) {
+        self.runner.stop_all(&self.events_tx).await;
         self.terminals.close_all().await;
         self.sync.cancel_active().await;
-        self.tunnels.stop_all().await;
+        self.tunnels.stop_all(&self.events_tx).await;
         self.ssh_pool.close_all().await;
         let _ = std::fs::remove_file(&self.paths.ipc_token_file);
         info!("CoreFacade shut down cleanly");

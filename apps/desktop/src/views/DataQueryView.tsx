@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import NumberFlow from "@number-flow/react";
 import {
   Lock,
@@ -16,6 +16,9 @@ import {
   TerminalSquare,
   History,
   Trash2,
+  Pin,
+  PinOff,
+  Variable,
 } from "lucide-react";
 import type {
   DbKind,
@@ -86,6 +89,51 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
   const [query, setQuery] = useState(DEFAULT_QUERIES.postgres);
   const [readOnlyLock, setReadOnlyLock] = useState(true);
   const [showHistory, setShowHistory] = useState(false);
+
+  // Parameterized template values (auto-extracted from {{param}} tokens)
+  const [paramValues, setParamValues] = useState<Record<string, string>>({
+    limit: "25",
+  });
+  // Pinned baseline result for before/after numeric delta comparison
+  const [baseline, setBaseline] = useState<{
+    dbKind: DbKind;
+    result: DbQueryResult;
+    capturedAt: string;
+  } | null>(null);
+
+  const detectedParams = useMemo(() => {
+    const found: string[] = [];
+    const re = /\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(query)) !== null) {
+      if (!found.includes(m[1])) found.push(m[1]);
+    }
+    return found;
+  }, [query]);
+
+  const executeWithParams = () => {
+    if (!profile || isLoading) return;
+    const missing = detectedParams.filter((k) => !(paramValues[k] ?? "").trim());
+    if (missing.length > 0) {
+      onToast(`请先填写模板参数：${missing.join(", ")}`, true);
+      return;
+    }
+    const rendered = query.replace(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g, (_, k: string) =>
+      (paramValues[k] ?? "").trim()
+    );
+    onRunQuery(profile.id, dbKind, rendered, !readOnlyLock);
+  };
+
+  // Build lookup map from baseline first-column key -> row for numeric cell delta display
+  const baselineRowMap = useMemo(() => {
+    if (!baseline || baseline.dbKind !== dbKind || !queryResult) return null;
+    if (baseline.result.columns.join("|") !== queryResult.columns.join("|")) return null;
+    const map = new Map<string, string[]>();
+    for (const row of baseline.result.rows) {
+      if (row.length > 0) map.set(row[0], row);
+    }
+    return map;
+  }, [baseline, dbKind, queryResult]);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [envPath, setEnvPath] = useState("");
@@ -318,8 +366,8 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
-            if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && profile && !isLoading) {
-              onRunQuery(profile.id, dbKind, query, !readOnlyLock);
+            if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+              executeWithParams();
             }
           }}
           rows={5}
@@ -327,13 +375,37 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
           className="w-full p-4 bg-transparent font-mono text-[13px] leading-relaxed text-[var(--text-primary)] outline-none resize-y select-text placeholder:text-[var(--text-muted)]"
         />
 
+        {detectedParams.length > 0 && (
+          <div className="px-4 py-2 border-t border-[var(--border)] bg-[var(--accent)]/[0.04] flex flex-wrap items-center gap-2.5 text-[12px]">
+            <span className="inline-flex items-center gap-1 text-[var(--accent)] font-medium shrink-0">
+              <Variable className="w-3.5 h-3.5" />
+              模板参数：
+            </span>
+            {detectedParams.map((key) => (
+              <label key={key} className="inline-flex items-center gap-1.5">
+                <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                  {key}
+                </span>
+                <input
+                  value={paramValues[key] ?? ""}
+                  onChange={(e) =>
+                    setParamValues((prev) => ({ ...prev, [key]: e.target.value }))
+                  }
+                  placeholder={`输入 ${key}`}
+                  className="w-36 px-2 py-1 rounded-md bg-[var(--card)] border border-[var(--border)] font-mono text-[11.5px] outline-none focus:border-[var(--accent)]"
+                />
+              </label>
+            ))}
+          </div>
+        )}
+
         <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--subtle)] flex items-center justify-between">
           <span className="text-[11.5px] text-[var(--text-muted)]">
             {readOnlyLock ? "只读保护中" : "已解锁写操作"}
           </span>
           <button
             disabled={!profile || isLoading}
-            onClick={() => profile && onRunQuery(profile.id, dbKind, query, !readOnlyLock)}
+            onClick={executeWithParams}
             className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-50 transition cursor-pointer shadow-sm"
           >
             <Play className="w-3.5 h-3.5" />
@@ -402,16 +474,57 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
                   {queryResult.notice}
                 </span>
               )}
+              {baseline && baseline.dbKind === dbKind && (
+                <span className="px-2 py-0.5 rounded-full bg-[var(--accent)]/12 text-[var(--accent)] font-mono text-[11px]">
+                  基线 {baseline.capturedAt} · 行数Δ{" "}
+                  {queryResult.rows.length - baseline.result.rows.length >= 0 ? "+" : ""}
+                  {queryResult.rows.length - baseline.result.rows.length}
+                </span>
+              )}
             </div>
-            {queryResult.rows.length > 0 && (
+            <div className="flex items-center gap-1.5">
               <button
-                onClick={exportCsv}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+                onClick={() => {
+                  if (baseline && baseline.dbKind === dbKind) {
+                    setBaseline(null);
+                    onToast("已取消基线对比");
+                  } else {
+                    setBaseline({
+                      dbKind,
+                      result: queryResult,
+                      capturedAt: new Date().toLocaleTimeString(),
+                    });
+                    onToast("已钉住当前结果为实验基线，再次查询将自动高亮数值变化");
+                  }
+                }}
+                className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg cursor-pointer transition ${
+                  baseline && baseline.dbKind === dbKind
+                    ? "bg-[var(--accent)]/15 text-[var(--accent)] font-medium"
+                    : "nordic-subtle hover:bg-[var(--hover)]"
+                }`}
               >
-                <Download className="w-3.5 h-3.5" />
-                导出 CSV
+                {baseline && baseline.dbKind === dbKind ? (
+                  <>
+                    <PinOff className="w-3.5 h-3.5" />
+                    清除基线
+                  </>
+                ) : (
+                  <>
+                    <Pin className="w-3.5 h-3.5" />
+                    钉住基线
+                  </>
+                )}
               </button>
-            )}
+              {queryResult.rows.length > 0 && (
+                <button
+                  onClick={exportCsv}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  导出 CSV
+                </button>
+              )}
+            </div>
           </div>
 
           {queryResult.rows.length === 0 ? (
@@ -431,22 +544,54 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[var(--border)]">
-                  {queryResult.rows.map((row, rIdx) => (
-                    <tr key={rIdx} className="hover:bg-[var(--hover)]/60">
-                      {row.map((cell, cIdx) => (
-                        <td
-                          key={cIdx}
-                          className={`px-3 py-1.5 whitespace-nowrap ${
-                            cell === "NULL"
-                              ? "text-[var(--text-muted)]"
-                              : "text-[var(--text-secondary)]"
-                          }`}
-                        >
-                          {cell}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
+                  {queryResult.rows.map((row, rIdx) => {
+                    const baseRow = baselineRowMap?.get(row[0] ?? "");
+                    return (
+                      <tr key={rIdx} className="hover:bg-[var(--hover)]/60">
+                        {row.map((cell, cIdx) => {
+                          let deltaBadge: React.ReactNode = null;
+                          if (baseRow && cIdx > 0) {
+                            const curNum = Number(cell);
+                            const prevNum = Number(baseRow[cIdx]);
+                            if (
+                              cell.trim() !== "" &&
+                              baseRow[cIdx]?.trim() !== "" &&
+                              !Number.isNaN(curNum) &&
+                              !Number.isNaN(prevNum)
+                            ) {
+                              const diff = curNum - prevNum;
+                              if (diff !== 0) {
+                                deltaBadge = (
+                                  <span
+                                    className={`ml-1.5 px-1.5 py-0.5 rounded text-[10.5px] font-semibold ${
+                                      diff > 0
+                                        ? "bg-emerald-500/15 text-emerald-600"
+                                        : "bg-rose-500/15 text-rose-600"
+                                    }`}
+                                  >
+                                    {diff > 0 ? `+${diff}` : diff}
+                                  </span>
+                                );
+                              }
+                            }
+                          }
+                          return (
+                            <td
+                              key={cIdx}
+                              className={`px-3 py-1.5 whitespace-nowrap ${
+                                cell === "NULL"
+                                  ? "text-[var(--text-muted)]"
+                                  : "text-[var(--text-secondary)]"
+                              }`}
+                            >
+                              {cell}
+                              {deltaBadge}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>

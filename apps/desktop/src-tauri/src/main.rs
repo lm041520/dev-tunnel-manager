@@ -68,7 +68,7 @@ impl IpcBridge {
                 resp_tx,
             })
             .map_err(|_| "IPC bridge channel closed".to_string())?;
-        tokio::time::timeout(Duration::from_secs(65), resp_rx)
+        tokio::time::timeout(Duration::from_secs(180), resp_rx)
             .await
             .map_err(|_| "IPC 请求超时".to_string())?
             .map_err(|_| "守护进程连接中断".to_string())?

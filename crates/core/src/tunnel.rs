@@ -188,20 +188,48 @@ impl TunnelManager {
         out
     }
 
-    pub async fn stop_tunnel(&self, profile_id: &str, tunnel_id: &str) {
-        let mut map = self.active.write().await;
-        if let Some(entry) = map.remove(&(profile_id.to_string(), tunnel_id.to_string())) {
+    pub async fn stop_tunnel(
+        &self,
+        profile_id: &str,
+        tunnel_id: &str,
+        events_tx: &broadcast::Sender<IpcEvent>,
+    ) {
+        let entry = {
+            let mut map = self.active.write().await;
+            map.remove(&(profile_id.to_string(), tunnel_id.to_string()))
+        };
+        if let Some(entry) = entry {
             entry.cancel.cancel();
-            let mut st = entry.status.write().await;
-            st.state = TunnelState::Stopped;
-            st.connected_since = None;
+            let snapshot = {
+                let mut st = entry.status.write().await;
+                st.state = TunnelState::Stopped;
+                st.connected_since = None;
+                st.active_connections = 0;
+                st.tx_rate_bps = 0;
+                st.rx_rate_bps = 0;
+                st.clone()
+            };
+            let _ = events_tx.send(IpcEvent::TunnelStatusChanged(snapshot));
         }
     }
 
-    pub async fn stop_all(&self) {
-        let mut map = self.active.write().await;
-        for (_, entry) in map.drain() {
+    pub async fn stop_all(&self, events_tx: &broadcast::Sender<IpcEvent>) {
+        let entries: Vec<ActiveTunnel> = {
+            let mut map = self.active.write().await;
+            map.drain().map(|(_, entry)| entry).collect()
+        };
+        for entry in entries {
             entry.cancel.cancel();
+            let snapshot = {
+                let mut st = entry.status.write().await;
+                st.state = TunnelState::Stopped;
+                st.connected_since = None;
+                st.active_connections = 0;
+                st.tx_rate_bps = 0;
+                st.rx_rate_bps = 0;
+                st.clone()
+            };
+            let _ = events_tx.send(IpcEvent::TunnelStatusChanged(snapshot));
         }
     }
 }

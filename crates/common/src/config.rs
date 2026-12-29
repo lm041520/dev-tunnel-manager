@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
@@ -16,6 +16,8 @@ pub struct AppConfig {
     pub external_tools: ExternalToolsConfig,
     #[serde(default)]
     pub agent: AgentConfig,
+    #[serde(default)]
+    pub local_services: Vec<LocalServiceConfig>,
 }
 
 impl Default for AppConfig {
@@ -27,8 +29,39 @@ impl Default for AppConfig {
             snippets: default_query_snippets(),
             external_tools: ExternalToolsConfig::default(),
             agent: AgentConfig::default(),
+            local_services: Vec::new(),
         }
     }
+}
+
+/// Local development process managed by `dtm-daemon` (e.g. API server, worker, frontend dev server).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LocalServiceConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_local_service_group")]
+    pub group: String,
+    pub command: String,
+    pub cwd: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+}
+
+fn default_local_service_group() -> String {
+    "默认分组".to_string()
+}
+
+/// Named scene preset that starts a specific subset of tunnels (and wakes their linked containers).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TunnelPreset {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub tunnel_ids: Vec<String>,
 }
 
 /// Configuration for the built-in OpenAI-compatible Ops Agent.
@@ -368,6 +401,9 @@ pub struct ServerProfile {
     /// Container mapping and backup preferences for Git-style data synchronization.
     #[serde(default)]
     pub sync: SyncProfileConfig,
+    /// Named scene presets for one-click multi-tunnel startup.
+    #[serde(default)]
+    pub presets: Vec<TunnelPreset>,
 }
 
 fn default_ssh_port() -> u16 {

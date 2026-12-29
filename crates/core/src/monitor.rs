@@ -773,6 +773,7 @@ Build Cache\t2.577GB\t2.577GB
             env_local_overrides: HashMap::new(),
             db: Default::default(),
             sync: Default::default(),
+            presets: Vec::new(),
         };
 
         let metrics = monitor

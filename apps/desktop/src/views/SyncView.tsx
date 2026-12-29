@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { motion } from "motion/react";
 import NumberFlow from "@number-flow/react";
 import {
@@ -15,8 +15,14 @@ import {
   ArrowRight,
   ArrowLeft,
   ShieldCheck,
+  BookmarkCheck,
+  Plus,
+  Trash2,
+  Database,
 } from "lucide-react";
 import type {
+  CloudCheckpointInfo,
+  CloudCheckpointProgress,
   LocalSnapshotStats,
   ServerProfile,
   SyncDirection,
@@ -31,6 +37,8 @@ interface SyncViewProps {
   profile?: ServerProfile;
   progress?: SyncProgress | null;
   snapshotStats: LocalSnapshotStats;
+  cloudCheckpoints: CloudCheckpointInfo[];
+  cloudProgress?: CloudCheckpointProgress | null;
   onStartSync: (
     profileId: string,
     direction: SyncDirection,
@@ -42,6 +50,16 @@ interface SyncViewProps {
   onRollback: (profileId: string, snapshotId: string) => void;
   onSaveSyncConfig: (profile: ServerProfile) => void;
   onRefresh: () => void;
+  onListCheckpoints: (profileId: string) => void;
+  onCreateCheckpoint: (
+    profileId: string,
+    name: string,
+    note: string,
+    includePg: boolean,
+    includeNeo4j: boolean
+  ) => void;
+  onRestoreCheckpoint: (profileId: string, checkpointId: string) => void;
+  onDeleteCheckpoint: (profileId: string, checkpointId: string) => void;
   onToast: (msg: string, isError?: boolean) => void;
 }
 
@@ -49,17 +67,32 @@ export const SyncView: React.FC<SyncViewProps> = ({
   profile,
   progress,
   snapshotStats,
+  cloudCheckpoints,
+  cloudProgress,
   onStartSync,
   onCancelSync,
   onRollback,
   onSaveSyncConfig,
   onRefresh,
+  onListCheckpoints,
+  onCreateCheckpoint,
+  onRestoreCheckpoint,
+  onDeleteCheckpoint,
   onToast,
 }) => {
+  const [subTab, setSubTab] = useState<"checkpoints" | "sync">("checkpoints");
   const [direction, setDirection] = useState<SyncDirection>("pull");
   const [pg, setPg] = useState(true);
   const [neo4j, setNeo4j] = useState(false);
   const [redis, setRedis] = useState(false);
+
+  // Cloud checkpoint state
+  const [ckptModalOpen, setCkptModalOpen] = useState(false);
+  const [ckptName, setCkptName] = useState("");
+  const [ckptNote, setCkptNote] = useState("");
+  const [ckptPg, setCkptPg] = useState(true);
+  const [ckptNeo4j, setCkptNeo4j] = useState(true);
+  const [restoreCkpt, setRestoreCkpt] = useState<CloudCheckpointInfo | null>(null);
 
   const [confirmSync, setConfirmSync] = useState(false);
   const [rollbackId, setRollbackId] = useState<string | null>(null);
@@ -71,6 +104,13 @@ export const SyncView: React.FC<SyncViewProps> = ({
   const [dailyBackup, setDailyBackup] = useState(false);
 
   const isRunning = progress?.is_running ?? false;
+  const isCkptRunning = cloudProgress?.is_running ?? false;
+
+  useEffect(() => {
+    if (profile?.id && subTab === "checkpoints") {
+      onListCheckpoints(profile.id);
+    }
+  }, [profile?.id, subTab]);
 
   const openSettings = () => {
     if (!profile) return;
@@ -85,18 +125,174 @@ export const SyncView: React.FC<SyncViewProps> = ({
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[19px] font-semibold tracking-tight">数据同步</h1>
+        <div className="flex items-center gap-3">
+          <h1 className="text-[19px] font-semibold tracking-tight">数据同步与实验快照</h1>
+          <SpringSegmented
+            id="sync-subtab"
+            value={subTab}
+            onChange={setSubTab}
+            options={[
+              {
+                value: "checkpoints",
+                label: "云端实验快照",
+                icon: <BookmarkCheck className="w-3.5 h-3.5" />,
+              },
+              {
+                value: "sync",
+                label: "本地 / 云端同步",
+                icon: <ArrowDown className="w-3.5 h-3.5" />,
+              },
+            ]}
+          />
+        </div>
         {profile && (
-          <button
-            onClick={openSettings}
-            className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
-          >
-            <SlidersHorizontal className="w-3.5 h-3.5" />
-            容器映射配置
-          </button>
+          <div className="flex items-center gap-2">
+            {subTab === "checkpoints" && (
+              <button
+                disabled={isCkptRunning}
+                onClick={() => {
+                  setCkptName("");
+                  setCkptNote("");
+                  setCkptModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                新建实验快照
+              </button>
+            )}
+            <button
+              onClick={openSettings}
+              className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              容器映射配置
+            </button>
+          </div>
         )}
       </div>
 
+      {/* Sub-tab 1: Cloud Server-Side Experiment Checkpoints */}
+      {subTab === "checkpoints" && (
+        <div className="space-y-4">
+          {cloudProgress && (
+            <SpotlightCard className="p-4 space-y-2">
+              <div className="flex items-center justify-between text-[12.5px]">
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--accent)]/15 text-[var(--accent)]">
+                    {cloudProgress.action === "restore" ? "回滚中" : "快照中"}
+                  </span>
+                  <span className="font-semibold tabular-nums">
+                    {Math.round(cloudProgress.percent)}%
+                  </span>
+                  <span className="text-[var(--text-secondary)]">{cloudProgress.message}</span>
+                </div>
+                <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                  {formatTime(cloudProgress.updated_at)}
+                </span>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden">
+                <motion.div
+                  className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-emerald-500"
+                  animate={{ width: `${Math.min(100, Math.max(0, cloudProgress.percent))}%` }}
+                  transition={{ type: "spring", stiffness: 200, damping: 28 }}
+                />
+              </div>
+            </SpotlightCard>
+          )}
+
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
+              <Database className="w-3.5 h-3.5 text-[var(--accent)]" />
+              <span>
+                直接存储于云端本机磁盘，不走公网下载，实验前打点、失败后秒级回滚
+              </span>
+            </div>
+            {profile && (
+              <button
+                onClick={() => onListCheckpoints(profile.id)}
+                className="inline-flex items-center gap-1 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                刷新列表
+              </button>
+            )}
+          </div>
+
+          <div className="nordic-card rounded-2xl overflow-hidden divide-y divide-[var(--border)]">
+            {cloudCheckpoints.length === 0 ? (
+              <div className="p-10 text-center space-y-2.5">
+                <BookmarkCheck className="w-8 h-8 mx-auto text-[var(--text-muted)]" />
+                <div className="text-[13.5px] font-medium">暂无云端实验快照</div>
+                <div className="text-[12px] text-[var(--text-muted)]">
+                  点击右上角「新建实验快照」，可在跑算法/迁移/写入实验前一键保存 PG 与 Neo4j 状态。
+                </div>
+              </div>
+            ) : (
+              cloudCheckpoints.map((ckpt) => (
+                <div
+                  key={ckpt.id}
+                  className="px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[var(--hover)]/60 transition"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="text-[13.5px] font-semibold">{ckpt.name}</span>
+                      {ckpt.pg_container && (
+                        <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-blue-500/12 text-blue-600">
+                          PG · {formatBytes(ckpt.pg_size_bytes)}
+                        </span>
+                      )}
+                      {ckpt.neo4j_container && (
+                        <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-600">
+                          Neo4j · {formatBytes(ckpt.neo4j_size_bytes)}
+                        </span>
+                      )}
+                      <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                        合计 {formatBytes(ckpt.total_bytes)}
+                      </span>
+                    </div>
+                    <div className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-2 flex-wrap">
+                      <span className="font-mono">{ckpt.id}</span>
+                      <span>·</span>
+                      <span>{new Date(ckpt.created_at).toLocaleString("zh-CN")}</span>
+                      {ckpt.note && (
+                        <>
+                          <span>·</span>
+                          <span className="text-[var(--text-secondary)]">{ckpt.note}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {profile && (
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        disabled={isCkptRunning}
+                        onClick={() => setRestoreCkpt(ckpt)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-amber-500/12 text-amber-600 hover:bg-amber-500/20 disabled:opacity-50 transition cursor-pointer"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        一键回滚
+                      </button>
+                      <button
+                        disabled={isCkptRunning}
+                        onClick={() => onDeleteCheckpoint(profile.id, ckpt.id)}
+                        title="删除快照释放云端磁盘"
+                        className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Sub-tab 2: Local <-> Cloud Git-style Sync */}
+      {subTab === "sync" && (
+        <div className="space-y-5">
       {profile && (
         <SpotlightCard
           className="p-5 space-y-5"
@@ -372,6 +568,117 @@ export const SyncView: React.FC<SyncViewProps> = ({
           )}
         </div>
       </div>
+        </div>
+      )}
+
+      {/* Create Cloud Checkpoint Modal */}
+      <Modal
+        open={ckptModalOpen}
+        onClose={() => setCkptModalOpen(false)}
+        title="新建云端实验快照"
+        subtitle="在云端本机磁盘生成 PG / Neo4j 检查点（Neo4j 导出期间会短暂优雅停机并自动恢复）"
+      >
+        <div className="space-y-3.5 text-[12.5px]">
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">快照名称</label>
+            <input
+              value={ckptName}
+              onChange={(e) => setCkptName(e.target.value)}
+              placeholder="例如：before-dedup-v2 / 初始干净基线"
+              className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
+            />
+          </div>
+          <div>
+            <label className="block text-[var(--text-secondary)] mb-1">备注说明（可选）</label>
+            <input
+              value={ckptNote}
+              onChange={(e) => setCkptNote(e.target.value)}
+              placeholder="记录本次实验目的或对应分支"
+              className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none"
+            />
+          </div>
+          <div className="space-y-2 pt-1">
+            <label className="flex items-center justify-between px-3 py-2 rounded-lg nordic-subtle cursor-pointer">
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={ckptPg}
+                  onChange={(e) => setCkptPg(e.target.checked)}
+                />
+                <span className="font-medium">PostgreSQL</span>
+              </div>
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                {profile?.sync.remote_pg_container} / {profile?.db.pg_database}
+              </span>
+            </label>
+            <label className="flex items-center justify-between px-3 py-2 rounded-lg nordic-subtle cursor-pointer">
+              <div className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={ckptNeo4j}
+                  onChange={(e) => setCkptNeo4j(e.target.checked)}
+                />
+                <span className="font-medium">Neo4j 图库</span>
+              </div>
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                {profile?.sync.remote_neo4j_container} / {profile?.db.neo4j_database}
+              </span>
+            </label>
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
+            <button
+              onClick={() => setCkptModalOpen(false)}
+              className="px-3.5 py-1.5 rounded-lg nordic-subtle cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              disabled={!ckptName.trim() || (!ckptPg && !ckptNeo4j)}
+              onClick={() => {
+                if (!profile) return;
+                onCreateCheckpoint(profile.id, ckptName.trim(), ckptNote.trim(), ckptPg, ckptNeo4j);
+                setCkptModalOpen(false);
+              }}
+              className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium disabled:opacity-50 cursor-pointer"
+            >
+              立即创建快照
+            </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Restore Cloud Checkpoint Confirm Modal */}
+      <Modal
+        open={!!restoreCkpt}
+        onClose={() => setRestoreCkpt(null)}
+        title="确认回滚云端实验快照"
+        widthClass="max-w-[440px]"
+      >
+        <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+          确认将云端数据库回滚到快照{" "}
+          <span className="font-semibold text-[var(--text-primary)]">{restoreCkpt?.name}</span>？
+          回滚会覆盖当前云端实验数据，并在完成后自动重新拉起容器。
+        </p>
+        <div className="flex justify-end gap-2 mt-5">
+          <button
+            onClick={() => setRestoreCkpt(null)}
+            className="px-3.5 py-1.5 rounded-lg nordic-subtle text-[12.5px] cursor-pointer"
+          >
+            取消
+          </button>
+          <button
+            onClick={() => {
+              if (profile && restoreCkpt) {
+                onRestoreCheckpoint(profile.id, restoreCkpt.id);
+              }
+              setRestoreCkpt(null);
+            }}
+            className="px-4 py-1.5 rounded-lg bg-amber-600 text-white text-[12.5px] font-medium cursor-pointer"
+          >
+            确认回滚云端
+          </button>
+        </div>
+      </Modal>
 
       {/* L3 Sync Confirm Modal */}
       <Modal

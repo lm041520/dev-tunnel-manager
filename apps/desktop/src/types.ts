@@ -58,6 +58,63 @@ export interface SyncProfileConfig {
   daily_readonly_backup: boolean;
 }
 
+export interface TunnelPreset {
+  id: string;
+  name: string;
+  description: string;
+  tunnel_ids: string[];
+}
+
+export interface LocalServiceConfig {
+  id: string;
+  name: string;
+  group: string;
+  command: string;
+  cwd: string;
+  port?: number | null;
+  env: Record<string, string>;
+}
+
+export type LocalServiceState =
+  | { state: "stopped" }
+  | { state: "starting" }
+  | { state: "running" }
+  | { state: "exited"; code?: number | null }
+  | { state: "error"; message: string };
+
+export interface LocalServiceRuntimeStatus {
+  id: string;
+  state: LocalServiceState;
+  pid?: number | null;
+  port_ready?: boolean | null;
+  started_at?: string | null;
+  last_error?: string | null;
+  log_count: number;
+}
+
+export interface CloudCheckpointInfo {
+  id: string;
+  profile_id: string;
+  name: string;
+  note: string;
+  created_at: string;
+  pg_container?: string | null;
+  pg_database?: string | null;
+  pg_size_bytes: number;
+  neo4j_container?: string | null;
+  neo4j_size_bytes: number;
+  total_bytes: number;
+}
+
+export interface CloudCheckpointProgress {
+  profile_id: string;
+  action: string;
+  message: string;
+  percent: number;
+  is_running: boolean;
+  updated_at: string;
+}
+
 export interface ServerProfile {
   id: string;
   name: string;
@@ -72,6 +129,7 @@ export interface ServerProfile {
   env_local_overrides: Record<string, string>;
   db: DbConnectionConfig;
   sync: SyncProfileConfig;
+  presets: TunnelPreset[];
 }
 
 export interface QuerySnippet {
@@ -105,6 +163,7 @@ export interface AppConfig {
   snippets: QuerySnippet[];
   external_tools: ExternalToolsConfig;
   agent: AgentConfig;
+  local_services: LocalServiceConfig[];
 }
 
 export type TunnelState =
@@ -305,6 +364,9 @@ export interface FullSnapshot {
   query_history: QueryHistoryEntry[];
   custom_container_groups: Record<string, string[]>;
   container_group_overrides: Record<string, Record<string, string>>;
+  local_services_runtime: LocalServiceRuntimeStatus[];
+  cloud_checkpoints: Record<string, CloudCheckpointInfo[]>;
+  cloud_checkpoint_progress?: CloudCheckpointProgress | null;
   daemon_started_at?: string | null;
 }
 
@@ -332,6 +394,9 @@ export type IpcResponse =
   | { type: "db_query" } & DbQueryResult
   | { type: "env_inspection" } & EnvInspectionReport
   | { type: "container_logs"; container_name: string; logs: string }
+  | { type: "local_service_logs"; service_id: string; lines: string[] }
+  | { type: "cloud_checkpoints"; profile_id: string; items: CloudCheckpointInfo[] }
+  | { type: "cloud_checkpoint_created"; item: CloudCheckpointInfo }
   | { type: "exported_config"; toml_content: string }
   | { type: "imported_profiles"; count: number }
   | { type: "port_conflict"; port: number; pid: number; process_name: string }

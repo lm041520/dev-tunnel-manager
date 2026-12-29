@@ -1,13 +1,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    AgentConfig, DbConnectionConfig, DbKind, ExternalToolsConfig, QuerySnippet, ServerProfile,
-    TunnelRule, UiConfig,
+    AgentConfig, DbConnectionConfig, DbKind, ExternalToolsConfig, LocalServiceConfig, QuerySnippet,
+    ServerProfile, TunnelPreset, TunnelRule, UiConfig,
 };
 use crate::models::{
-    AgentChatMessage, ConnectionTestResult, ContainerInfo, DbQueryResult, DiagnosticLogEntry,
-    DockerDiskUsage, EnvInspectionReport, FullSnapshot, PendingPrompt, PortConflict,
-    PreflightReport, ServerMetrics, SyncDirection, SyncProgress, TunnelRuntimeStatus,
+    AgentChatMessage, CloudCheckpointInfo, CloudCheckpointProgress, ConnectionTestResult,
+    ContainerInfo, DbQueryResult, DiagnosticLogEntry, DockerDiskUsage, EnvInspectionReport,
+    FullSnapshot, LocalServiceRuntimeStatus, PendingPrompt, PortConflict, PreflightReport,
+    ServerMetrics, SyncDirection, SyncProgress, TunnelRuntimeStatus,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,6 +51,71 @@ pub enum IpcRequest {
         tunnel_id: String,
     },
     StopAllTunnels,
+    /// Stops active tunnels for a profile and optionally pauses their linked remote containers.
+    StopAllWithContainers {
+        profile_id: String,
+        pause_containers: bool,
+    },
+    /// Starts all tunnels defined in a named scene preset (auto-waking linked containers).
+    StartPreset {
+        profile_id: String,
+        preset_id: String,
+    },
+    UpsertPreset {
+        profile_id: String,
+        preset: TunnelPreset,
+    },
+    DeletePreset {
+        profile_id: String,
+        preset_id: String,
+    },
+    UpsertLocalService {
+        service: LocalServiceConfig,
+    },
+    DeleteLocalService {
+        service_id: String,
+    },
+    StartLocalService {
+        service_id: String,
+    },
+    StopLocalService {
+        service_id: String,
+    },
+    RestartLocalService {
+        service_id: String,
+    },
+    StartLocalGroup {
+        group: String,
+    },
+    StopLocalGroup {
+        group: String,
+    },
+    StopAllLocalServices,
+    GetLocalServiceLogs {
+        service_id: String,
+        tail: usize,
+    },
+    ClearLocalServiceLogs {
+        service_id: String,
+    },
+    ListCloudCheckpoints {
+        profile_id: String,
+    },
+    CreateCloudCheckpoint {
+        profile_id: String,
+        name: String,
+        note: String,
+        include_postgres: bool,
+        include_neo4j: bool,
+    },
+    RestoreCloudCheckpoint {
+        profile_id: String,
+        checkpoint_id: String,
+    },
+    DeleteCloudCheckpoint {
+        profile_id: String,
+        checkpoint_id: String,
+    },
     TestConnection {
         profile_id: String,
     },
@@ -275,6 +341,17 @@ pub enum IpcResponse {
         path: String,
         content: String,
     },
+    LocalServiceLogs {
+        service_id: String,
+        lines: Vec<String>,
+    },
+    CloudCheckpoints {
+        profile_id: String,
+        items: Vec<CloudCheckpointInfo>,
+    },
+    CloudCheckpointCreated {
+        item: CloudCheckpointInfo,
+    },
     ExportedConfig { toml_content: String },
     ImportedProfiles { count: usize },
     PortConflict(PortConflict),
@@ -313,6 +390,16 @@ pub enum IpcEvent {
     TerminalClosed {
         session_id: String,
         reason: String,
+    },
+    LocalServiceStatusChanged(LocalServiceRuntimeStatus),
+    LocalServiceLogLine {
+        service_id: String,
+        line: String,
+    },
+    CloudCheckpointProgressUpdated(CloudCheckpointProgress),
+    CloudCheckpointsUpdated {
+        profile_id: String,
+        items: Vec<CloudCheckpointInfo>,
     },
     /// Emitted when a slow subscriber lagged behind the broadcast buffer and must resync.
     ResyncRequired,
