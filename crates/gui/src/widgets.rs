@@ -197,6 +197,49 @@ pub fn mono_tag(ui: &mut Ui, text: &str, p: &Palette) {
         });
 }
 
+/// Refined Nordic/shadcn-style full-width text input with crisp border and comfortable padding.
+pub fn styled_input(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    monospace: bool,
+    p: &Palette,
+) -> Response {
+    let mut edit = egui::TextEdit::singleline(value)
+        .hint_text(RichText::new(hint).color(p.text_muted).size(12.0))
+        .margin(Margin::symmetric(10, 7))
+        .desired_width(ui.available_width())
+        .frame(false);
+    if monospace {
+        edit = edit.font(egui::TextStyle::Monospace);
+    }
+
+    let mut inner_resp = None;
+    Frame::new()
+        .fill(if p.is_dark { p.bg_subtle } else { p.bg_canvas })
+        .stroke(Stroke::new(1.0_f32, p.border_strong))
+        .corner_radius(CornerRadius::same(8))
+        .show(ui, |ui| {
+            inner_resp = Some(ui.add(edit));
+        });
+    inner_resp.unwrap()
+}
+
+/// Sleek segmented option pill for form selectors (replaces raw ComboBox / checkboxes).
+pub fn segment_pill(ui: &mut Ui, label: &str, selected: bool, p: &Palette) -> Response {
+    let (fill, fg, stroke) = if selected {
+        (p.primary_bg, p.primary_fg, Stroke::NONE)
+    } else {
+        (p.bg_subtle, p.text_secondary, Stroke::new(1.0_f32, p.border))
+    };
+    ui.add(
+        egui::Button::new(RichText::new(label).size(11.5).color(fg))
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(CornerRadius::same(7)),
+    )
+}
+
 /// Sleek 6px pill progress bar.
 pub fn slim_progress_bar(ui: &mut Ui, ratio: f32, fill: Color32, p: &Palette) {
     let clamped = ratio.clamp(0.0, 1.0);

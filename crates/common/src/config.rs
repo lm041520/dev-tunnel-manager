@@ -10,6 +10,10 @@ pub struct AppConfig {
     pub alerts: AlertConfig,
     #[serde(default)]
     pub ui: UiConfig,
+    #[serde(default = "default_query_snippets")]
+    pub snippets: Vec<QuerySnippet>,
+    #[serde(default)]
+    pub external_tools: ExternalToolsConfig,
 }
 
 impl Default for AppConfig {
@@ -18,6 +22,134 @@ impl Default for AppConfig {
             profiles: Vec::new(),
             alerts: AlertConfig::default(),
             ui: UiConfig::default(),
+            snippets: default_query_snippets(),
+            external_tools: ExternalToolsConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DbKind {
+    #[default]
+    Postgres,
+    Redis,
+    Neo4j,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuerySnippet {
+    pub id: String,
+    pub name: String,
+    pub db_kind: DbKind,
+    pub query: String,
+}
+
+fn default_query_snippets() -> Vec<QuerySnippet> {
+    vec![
+        QuerySnippet {
+            id: "pg-tables".to_string(),
+            name: "查看所有业务表".to_string(),
+            db_kind: DbKind::Postgres,
+            query: "SELECT table_schema, table_name FROM information_schema.tables WHERE table_schema NOT IN ('pg_catalog', 'information_schema') ORDER BY table_schema, table_name LIMIT 100;".to_string(),
+        },
+        QuerySnippet {
+            id: "pg-conns".to_string(),
+            name: "活跃连接统计".to_string(),
+            db_kind: DbKind::Postgres,
+            query: "SELECT datname, state, count(*) AS connections FROM pg_stat_activity GROUP BY datname, state ORDER BY connections DESC;".to_string(),
+        },
+        QuerySnippet {
+            id: "redis-overview".to_string(),
+            name: "键总数 DBSIZE".to_string(),
+            db_kind: DbKind::Redis,
+            query: "DBSIZE".to_string(),
+        },
+        QuerySnippet {
+            id: "redis-celery".to_string(),
+            name: "Celery 默认队列长度".to_string(),
+            db_kind: DbKind::Redis,
+            query: "LLEN celery".to_string(),
+        },
+        QuerySnippet {
+            id: "neo4j-counts".to_string(),
+            name: "节点总数统计".to_string(),
+            db_kind: DbKind::Neo4j,
+            query: "MATCH (n) RETURN labels(n) AS label, count(n) AS total ORDER BY total DESC LIMIT 25".to_string(),
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ExternalToolsConfig {
+    /// Local executable path for PostgreSQL GUI client (e.g. Navicat / DBeaver).
+    pub postgres_client_path: Option<String>,
+    /// Local executable path for Redis GUI client (e.g. Another Redis Desktop Manager / RedisInsight).
+    pub redis_client_path: Option<String>,
+}
+
+/// Non-secret database connection metadata stored per profile; passwords live exclusively in OS `keyring`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DbConnectionConfig {
+    #[serde(default = "default_pg_user")]
+    pub pg_user: String,
+    #[serde(default = "default_pg_db")]
+    pub pg_database: String,
+    #[serde(default = "default_pg_port")]
+    pub pg_local_port: u16,
+    pub pg_password_secret_ref: Option<String>,
+
+    #[serde(default = "default_redis_port")]
+    pub redis_local_port: u16,
+    #[serde(default)]
+    pub redis_db: u8,
+    pub redis_password_secret_ref: Option<String>,
+
+    #[serde(default = "default_neo4j_http_port")]
+    pub neo4j_http_local_port: u16,
+    #[serde(default = "default_neo4j_user")]
+    pub neo4j_user: String,
+    #[serde(default = "default_neo4j_db")]
+    pub neo4j_database: String,
+    pub neo4j_password_secret_ref: Option<String>,
+}
+
+fn default_pg_user() -> String {
+    "postgres".to_string()
+}
+fn default_pg_db() -> String {
+    "postgres".to_string()
+}
+fn default_pg_port() -> u16 {
+    5432
+}
+fn default_redis_port() -> u16 {
+    6379
+}
+fn default_neo4j_http_port() -> u16 {
+    7474
+}
+fn default_neo4j_user() -> String {
+    "neo4j".to_string()
+}
+fn default_neo4j_db() -> String {
+    "neo4j".to_string()
+}
+
+impl Default for DbConnectionConfig {
+    fn default() -> Self {
+        Self {
+            pg_user: default_pg_user(),
+            pg_database: default_pg_db(),
+            pg_local_port: default_pg_port(),
+            pg_password_secret_ref: None,
+            redis_local_port: default_redis_port(),
+            redis_db: 0,
+            redis_password_secret_ref: None,
+            neo4j_http_local_port: default_neo4j_http_port(),
+            neo4j_user: default_neo4j_user(),
+            neo4j_database: default_neo4j_db(),
+            neo4j_password_secret_ref: None,
         }
     }
 }
@@ -152,6 +284,9 @@ pub struct ServerProfile {
     /// Non-secret `.env` key overrides applied when switching back to Local Docker mode.
     #[serde(default)]
     pub env_local_overrides: HashMap<String, String>,
+    /// Database connection metadata for lightweight queries (passwords stored in OS keyring).
+    #[serde(default)]
+    pub db: DbConnectionConfig,
 }
 
 fn default_ssh_port() -> u16 {

@@ -1,9 +1,13 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ServerProfile, TunnelRule, UiConfig};
+use crate::config::{
+    DbConnectionConfig, DbKind, ExternalToolsConfig, QuerySnippet, ServerProfile, TunnelRule,
+    UiConfig,
+};
 use crate::models::{
-    ConnectionTestResult, ContainerInfo, DiagnosticLogEntry, DockerDiskUsage, FullSnapshot,
-    PendingPrompt, PortConflict, PreflightReport, ServerMetrics, TunnelRuntimeStatus,
+    ConnectionTestResult, ContainerInfo, DbQueryResult, DiagnosticLogEntry, DockerDiskUsage,
+    EnvInspectionReport, FullSnapshot, PendingPrompt, PortConflict, PreflightReport, ServerMetrics,
+    TunnelRuntimeStatus,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +74,45 @@ pub enum IpcRequest {
         profile_id: String,
         to_cloud: bool,
     },
+    /// Inspects a local `.env` file against the active profile's configured tunnel ports.
+    InspectEnvFile {
+        profile_id: String,
+        env_path: Option<String>,
+    },
+    /// Reverse-imports DB connection metadata and tunnel ports from a local `.env` file.
+    ImportFromEnvFile {
+        profile_id: String,
+        env_path: String,
+    },
+    /// Executes a lightweight database query (read-only enforced unless `allow_write` is true).
+    RunDbQuery {
+        profile_id: String,
+        db_kind: DbKind,
+        query: String,
+        allow_write: bool,
+    },
+    /// Updates database connection metadata and stores optional passwords securely in OS `keyring`.
+    SaveDbConnection {
+        profile_id: String,
+        db: DbConnectionConfig,
+        pg_password: Option<String>,
+        redis_password: Option<String>,
+        neo4j_password: Option<String>,
+    },
+    UpsertSnippet {
+        snippet: QuerySnippet,
+    },
+    DeleteSnippet {
+        snippet_id: String,
+    },
+    UpdateExternalTools {
+        tools: ExternalToolsConfig,
+    },
+    /// Foolproof external client launcher: ensures tunnel (and linked container) is online first.
+    LaunchExternalClient {
+        profile_id: String,
+        db_kind: DbKind,
+    },
     ImportSshConfig {
         /// Optional custom path; defaults to `~/.ssh/config`.
         path: Option<String>,
@@ -124,6 +167,8 @@ pub enum IpcResponse {
     ConnectionTest(ConnectionTestResult),
     Preflight(PreflightReport),
     DockerDisk(DockerDiskUsage),
+    DbQuery(DbQueryResult),
+    EnvInspection(EnvInspectionReport),
     ContainerLogs {
         container_name: String,
         logs: String,

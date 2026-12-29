@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use dtm_common::config::AppConfig;
+use dtm_common::config::{AppConfig, DbKind, ServiceKind};
 use dtm_common::ipc::{IpcEvent, IpcRequest, IpcResponse};
 use dtm_common::models::{
     DiagnosticLevel, DiagnosticLogEntry, FullSnapshot, LocalSnapshotStats, PendingPrompt,
@@ -16,6 +16,8 @@ use dtm_common::IPC_PROTOCOL_VERSION;
 use tokio::sync::{broadcast, oneshot, RwLock};
 use tracing::{info, warn};
 
+use crate::db::DbQueryService;
+use crate::env::{import_from_env_file, inspect_env_file, switch_env_mode};
 use crate::monitor::MonitorService;
 use crate::secrets::SecretStore;
 use crate::ssh::{
@@ -41,6 +43,7 @@ pub struct CoreFacade {
     ssh_pool: Arc<SshSessionPool>,
     tunnels: TunnelManager,
     monitor: MonitorService,
+    db_service: DbQueryService,
     secrets: Arc<SecretStore>,
     monitor_view_active: AtomicBool,
     pending_prompts: Arc<RwLock<HashMap<String, PendingPromptEntry>>>,
@@ -129,6 +132,7 @@ impl CoreFacade {
             ssh_pool,
             tunnels: TunnelManager::new(),
             monitor: MonitorService::new(),
+            db_service: DbQueryService::new(),
             secrets: Arc::new(SecretStore::new()),
             monitor_view_active: AtomicBool::new(false),
             pending_prompts,
@@ -673,12 +677,219 @@ impl CoreFacade {
                 profile_id,
                 to_cloud,
             } => {
-                warn!(
-                    profile_id = %profile_id,
-                    to_cloud,
-                    "Local .env mode switch handler is pending implementation"
-                );
+                let profile = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
+                    else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    profile
+                };
+                match switch_env_mode(&profile, to_cloud) {
+                    Ok(keys_count) => {
+                        if !to_cloud {
+                            self.tunnels.stop_all().await;
+                        }
+                        self.push_diagnostic(
+                            DiagnosticLevel::Info,
+                            "env",
+                            format!(
+                                "Switched .env to {} mode ({} keys updated, .env.bak saved)",
+                                if to_cloud { "Cloud Base" } else { "Local Docker" },
+                                keys_count
+                            ),
+                        )
+                        .await;
+                        IpcResponse::Ok
+                    }
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::InspectEnvFile {
+                profile_id,
+                env_path,
+            } => {
+                let cfg = self.config.read().await;
+                let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id) else {
+                    return IpcResponse::Error {
+                        message: format!("Profile not found: {profile_id}"),
+                    };
+                };
+                IpcResponse::EnvInspection(inspect_env_file(profile, env_path.as_deref()))
+            }
+            IpcRequest::ImportFromEnvFile {
+                profile_id,
+                env_path,
+            } => {
+                let mut cfg = self.config.write().await;
+                let Some(profile) = cfg.profiles.iter_mut().find(|p| p.id == profile_id) else {
+                    return IpcResponse::Error {
+                        message: format!("Profile not found: {profile_id}"),
+                    };
+                };
+                match import_from_env_file(profile, &env_path, &self.secrets) {
+                    Ok(count) => {
+                        if let Err(err) = self.save_config(&cfg).await {
+                            return IpcResponse::Error {
+                                message: format!("Failed to persist imported .env config: {err}"),
+                            };
+                        }
+                        self.push_diagnostic(
+                            DiagnosticLevel::Info,
+                            "env",
+                            format!("Imported {count} service configs from {env_path}"),
+                        )
+                        .await;
+                        IpcResponse::ImportedProfiles { count }
+                    }
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::RunDbQuery {
+                profile_id,
+                db_kind,
+                query,
+                allow_write,
+            } => {
+                let db_cfg = {
+                    let cfg = self.config.read().await;
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id) else {
+                        return IpcResponse::Error {
+                            message: format!("Profile not found: {profile_id}"),
+                        };
+                    };
+                    let mut db = profile.db.clone();
+                    // Sync local port from matching tunnel rule if present.
+                    if let Some(t) = profile
+                        .tunnels
+                        .iter()
+                        .find(|t| t.service == ServiceKind::Postgres)
+                    {
+                        db.pg_local_port = t.local_port;
+                    }
+                    if let Some(t) = profile
+                        .tunnels
+                        .iter()
+                        .find(|t| t.service == ServiceKind::Redis)
+                    {
+                        db.redis_local_port = t.local_port;
+                    }
+                    if let Some(t) = profile
+                        .tunnels
+                        .iter()
+                        .find(|t| t.service == ServiceKind::Neo4jHttp)
+                    {
+                        db.neo4j_http_local_port = t.local_port;
+                    }
+                    db
+                };
+
+                match self
+                    .db_service
+                    .execute(&db_cfg, &self.secrets, db_kind, &query, allow_write)
+                    .await
+                {
+                    Ok(res) => IpcResponse::DbQuery(res),
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::SaveDbConnection {
+                profile_id,
+                mut db,
+                pg_password,
+                redis_password,
+                neo4j_password,
+            } => {
+                if let Some(pw) = pg_password.filter(|s| !s.is_empty()) {
+                    let sref = format!("{profile_id}-pg-pass");
+                    if let Err(err) = self.secrets.set(&sref, &pw) {
+                        return IpcResponse::Error {
+                            message: format!("Failed to store PG password in keyring: {err}"),
+                        };
+                    }
+                    db.pg_password_secret_ref = Some(sref);
+                }
+                if let Some(pw) = redis_password.filter(|s| !s.is_empty()) {
+                    let sref = format!("{profile_id}-redis-pass");
+                    if let Err(err) = self.secrets.set(&sref, &pw) {
+                        return IpcResponse::Error {
+                            message: format!("Failed to store Redis password in keyring: {err}"),
+                        };
+                    }
+                    db.redis_password_secret_ref = Some(sref);
+                }
+                if let Some(pw) = neo4j_password.filter(|s| !s.is_empty()) {
+                    let sref = format!("{profile_id}-neo4j-pass");
+                    if let Err(err) = self.secrets.set(&sref, &pw) {
+                        return IpcResponse::Error {
+                            message: format!("Failed to store Neo4j password in keyring: {err}"),
+                        };
+                    }
+                    db.neo4j_password_secret_ref = Some(sref);
+                }
+
+                let mut cfg = self.config.write().await;
+                let Some(profile) = cfg.profiles.iter_mut().find(|p| p.id == profile_id) else {
+                    return IpcResponse::Error {
+                        message: format!("Profile not found: {profile_id}"),
+                    };
+                };
+                profile.db = db;
+                if let Err(err) = self.save_config(&cfg).await {
+                    return IpcResponse::Error {
+                        message: format!("Failed to save DB settings: {err}"),
+                    };
+                }
                 IpcResponse::Ok
+            }
+            IpcRequest::UpsertSnippet { snippet } => {
+                let mut cfg = self.config.write().await;
+                if let Some(existing) = cfg.snippets.iter_mut().find(|s| s.id == snippet.id) {
+                    *existing = snippet;
+                } else {
+                    cfg.snippets.push(snippet);
+                }
+                if let Err(err) = self.save_config(&cfg).await {
+                    return IpcResponse::Error {
+                        message: format!("Failed to save snippet: {err}"),
+                    };
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::DeleteSnippet { snippet_id } => {
+                let mut cfg = self.config.write().await;
+                cfg.snippets.retain(|s| s.id != snippet_id);
+                if let Err(err) = self.save_config(&cfg).await {
+                    return IpcResponse::Error {
+                        message: format!("Failed to delete snippet: {err}"),
+                    };
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::UpdateExternalTools { tools } => {
+                let mut cfg = self.config.write().await;
+                cfg.external_tools = tools;
+                if let Err(err) = self.save_config(&cfg).await {
+                    return IpcResponse::Error {
+                        message: format!("Failed to save external tool paths: {err}"),
+                    };
+                }
+                IpcResponse::Ok
+            }
+            IpcRequest::LaunchExternalClient {
+                profile_id,
+                db_kind,
+            } => {
+                self.launch_external_client_with_preflight(&profile_id, db_kind)
+                    .await
             }
             IpcRequest::ImportSshConfig { path } => match import_ssh_config(path.as_deref()) {
                 Ok(imported) => {
@@ -918,6 +1129,112 @@ impl CoreFacade {
         self.ssh_pool.close_all().await;
         let _ = std::fs::remove_file(&self.paths.ipc_token_file);
         info!("CoreFacade shut down cleanly");
+    }
+
+    async fn launch_external_client_with_preflight(
+        &self,
+        profile_id: &str,
+        db_kind: DbKind,
+    ) -> IpcResponse {
+        let target_svc = match db_kind {
+            DbKind::Postgres => ServiceKind::Postgres,
+            DbKind::Redis => ServiceKind::Redis,
+            DbKind::Neo4j => ServiceKind::Neo4jHttp,
+        };
+
+        let (rule_opt, tools, neo4j_port) = {
+            let cfg = self.config.read().await;
+            let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id) else {
+                return IpcResponse::Error {
+                    message: format!("Profile not found: {profile_id}"),
+                };
+            };
+            let rule = profile
+                .tunnels
+                .iter()
+                .find(|t| t.service == target_svc)
+                .cloned();
+            let port = rule
+                .as_ref()
+                .map(|r| r.local_port)
+                .unwrap_or(profile.db.neo4j_http_local_port);
+            (rule, cfg.external_tools.clone(), port)
+        };
+
+        // 1. Foolproof preflight: ensure the corresponding tunnel is online before launching!
+        if let Some(rule) = &rule_opt {
+            let is_online = self.tunnels.list_statuses().await.iter().any(|s| {
+                s.profile_id == profile_id
+                    && s.tunnel_id == rule.id
+                    && matches!(s.state, dtm_common::models::TunnelState::Connected)
+            });
+
+            if !is_online {
+                let start_resp = Box::pin(self.handle_request(IpcRequest::StartTunnel {
+                    profile_id: profile_id.to_string(),
+                    tunnel_id: rule.id.clone(),
+                }))
+                .await;
+                if matches!(
+                    start_resp,
+                    IpcResponse::Error { .. } | IpcResponse::PortConflict(_)
+                ) {
+                    return start_resp;
+                }
+
+                // Wait up to 5s for tunnel connection to settle.
+                for _ in 0..20 {
+                    let ready = self.tunnels.list_statuses().await.iter().any(|s| {
+                        s.profile_id == profile_id
+                            && s.tunnel_id == rule.id
+                            && matches!(s.state, dtm_common::models::TunnelState::Connected)
+                    });
+                    if ready {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                }
+            }
+        }
+
+        // 2. Launch external client or browser.
+        match db_kind {
+            DbKind::Neo4j => {
+                let url = format!("http://127.0.0.1:{neo4j_port}");
+                if let Err(err) = open::that(&url) {
+                    return IpcResponse::Error {
+                        message: format!("无法打开浏览器 ({url}): {err}"),
+                    };
+                }
+                IpcResponse::Ok
+            }
+            DbKind::Postgres => {
+                let Some(path) = tools.postgres_client_path.filter(|s| !s.trim().is_empty()) else {
+                    return IpcResponse::Error {
+                        message: "尚未配置本地 PostgreSQL 客户端（如 Navicat / DBeaver）路径，请先在查库页“外联配置”中指定可执行文件".to_string(),
+                    };
+                };
+                match std::process::Command::new(&path).spawn() {
+                    Ok(_) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("启动 PostgreSQL 客户端失败 ({path}): {err}"),
+                    },
+                }
+            }
+            DbKind::Redis => {
+                let Some(path) = tools.redis_client_path.filter(|s| !s.trim().is_empty()) else {
+                    return IpcResponse::Error {
+                        message: "尚未配置本地 Redis 客户端路径，请先在查库页“外联配置”中指定可执行文件".to_string(),
+                    };
+                };
+                match std::process::Command::new(&path).spawn() {
+                    Ok(_) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("启动 Redis 客户端失败 ({path}): {err}"),
+                    },
+                }
+            }
+        }
     }
 }
 

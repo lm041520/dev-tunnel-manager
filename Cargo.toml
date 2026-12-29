@@ -46,8 +46,11 @@ notify-rust = "4.11"
 tray-icon = "0.20"
 open = "5.3"
 
-# SSH
+# SSH & Database / HTTP Clients
 russh = "0.50"
+tokio-postgres = "0.7"
+redis = { version = "0.27", default-features = false, features = ["tokio-comp"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 # GUI (glow renderer only; wgpu is intentionally disabled to minimize memory footprint)
 eframe = { version = "0.31", default-features = false, features = ["glow", "accesskit", "x11", "wayland"] }

@@ -1,4 +1,5 @@
 mod app;
+mod data_view;
 mod fonts;
 mod i18n;
 mod ipc_client;

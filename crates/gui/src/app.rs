@@ -1,6 +1,8 @@
 use std::time::{Duration, Instant};
 
-use dtm_common::config::{AuthMethod, ForwardMode, ServerProfile, ServiceKind, ThemeMode, TunnelRule, UiLanguage};
+use dtm_common::config::{
+    AuthMethod, DbKind, ForwardMode, ServerProfile, ServiceKind, ThemeMode, TunnelRule, UiLanguage,
+};
 use dtm_common::ipc::{DockerOp, IpcEvent, IpcRequest, IpcResponse};
 use dtm_common::models::{
     DiagnosticLevel, DockerDiskUsage, FullSnapshot, PreflightReport, PromptKind, TunnelState,
@@ -11,13 +13,17 @@ use egui::{
 };
 use egui_phosphor::regular as icons;
 
+use crate::data_view::{
+    connection_url_for, render_data_query_view, render_db_settings_modal, DataQueryViewState,
+};
 use crate::i18n::Text;
 use crate::ipc_client::{DaemonUpdate, IpcClientHandle};
 use crate::theme::{apply_theme, Palette};
 use crate::widgets::{
     bento_card, bold_text, format_bytes, format_rate, format_uptime, ghost_button,
-    grouped_list_frame, hairline_divider, mono_tag, primary_button, service_badge,
-    slim_progress_bar, soft_button, sparkline, status_pill, subtle_card_frame, toggle_switch,
+    grouped_list_frame, hairline_divider, mono_tag, primary_button, segment_pill, service_badge,
+    slim_progress_bar, soft_button, sparkline, status_pill, styled_input, subtle_card_frame,
+    toggle_switch,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +83,7 @@ pub struct DtmGuiApp {
     confirm_prune_profile: Option<String>,
     profile_form: Option<ProfileFormState>,
     tunnel_form: Option<TunnelFormState>,
+    data_view: DataQueryViewState,
 }
 
 impl DtmGuiApp {
@@ -99,6 +106,7 @@ impl DtmGuiApp {
             confirm_prune_profile: None,
             profile_form: None,
             tunnel_form: None,
+            data_view: DataQueryViewState::default(),
         }
     }
 
@@ -156,7 +164,17 @@ impl DtmGuiApp {
                         );
                     }
                     IpcResponse::Error { message } => {
+                        self.data_view.is_loading = false;
                         self.show_toast(message, true);
+                    }
+                    IpcResponse::DbQuery(res) => {
+                        self.data_view.is_loading = false;
+                        self.data_view.last_result = Some(res);
+                    }
+                    IpcResponse::EnvInspection(rep) => {
+                        let summary = rep.summary.clone();
+                        self.data_view.env_report = Some(rep);
+                        self.show_toast(summary, false);
                     }
                     IpcResponse::ConnectionTest(res) => {
                         self.show_toast(
@@ -962,19 +980,29 @@ impl DtmGuiApp {
                         .tunnels
                         .iter()
                         .find(|t| t.profile_id == profile.id && t.tunnel_id == rule.id);
+                    let connected_since = runtime.and_then(|r| r.connected_since);
 
                     let (is_running, status_footer, status_color) = match runtime.map(|r| &r.state)
                     {
                         Some(TunnelState::Connected) => {
                             let rt = runtime.unwrap();
+                            let probe_tag = match rt.service_healthy {
+                                Some(true) => " · 服务活",
+                                Some(false) => " · 服务未就绪",
+                                None => "",
+                            };
                             (
                                 true,
                                 format!(
-                                    "●  ↑ {} · ↓ {}",
+                                    "●  ↑ {} · ↓ {}{probe_tag}",
                                     format_rate(rt.tx_rate_bps),
                                     format_rate(rt.rx_rate_bps)
                                 ),
-                                p.success,
+                                if rt.service_healthy == Some(false) {
+                                    p.warning
+                                } else {
+                                    p.success
+                                },
                             )
                         }
                         Some(TunnelState::Connecting) => {
@@ -1071,7 +1099,7 @@ impl DtmGuiApp {
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let right_label = if is_running {
-                                        format_uptime(runtime.and_then(|r| r.connected_since))
+                                        format_uptime(connected_since)
                                     } else {
                                         txt.t("已停止", "Stopped").to_string()
                                     };
@@ -1081,6 +1109,39 @@ impl DtmGuiApp {
                                             .size(11.0)
                                             .color(p.text_muted),
                                     );
+
+                                    // Quick external client & copy connection URL buttons on DB/UI tunnel cards
+                                    let linked_db = match rule.service {
+                                        ServiceKind::Postgres => Some(DbKind::Postgres),
+                                        ServiceKind::Redis => Some(DbKind::Redis),
+                                        ServiceKind::Neo4jHttp | ServiceKind::Neo4jBolt => {
+                                            Some(DbKind::Neo4j)
+                                        }
+                                        _ => None,
+                                    };
+                                    if let Some(dbk) = linked_db {
+                                        if ghost_button(ui, icons::ARROW_SQUARE_OUT, p.text_muted)
+                                            .on_hover_text(txt.t("一键拉起隧道并打开外部工具", "Auto-start tunnel & launch external tool"))
+                                            .clicked()
+                                        {
+                                            self.ipc.send(IpcRequest::LaunchExternalClient {
+                                                profile_id: profile.id.clone(),
+                                                db_kind: dbk,
+                                            });
+                                            self.show_toast(
+                                                txt.t("正在检查隧道并唤起外部工具...", "Launching external tool..."),
+                                                false,
+                                            );
+                                        }
+                                        if ghost_button(ui, icons::COPY, p.text_muted)
+                                            .on_hover_text(txt.t("复制本地连接串", "Copy local connection URL"))
+                                            .clicked()
+                                        {
+                                            let url = connection_url_for(&profile, dbk);
+                                            ui.ctx().copy_text(url.clone());
+                                            self.show_toast(format!("已复制: {url}"), false);
+                                        }
+                                    }
                                 },
                             );
                         });
@@ -1411,7 +1472,8 @@ impl DtmGuiApp {
             || self.container_logs_modal.is_some()
             || self.confirm_prune_profile.is_some()
             || self.profile_form.is_some()
-            || self.tunnel_form.is_some();
+            || self.tunnel_form.is_some()
+            || self.data_view.settings_modal.is_some();
 
         if has_modal {
             self.render_modal_backdrop(ctx, p);
@@ -1677,7 +1739,7 @@ impl DtmGuiApp {
                 });
         }
 
-        // 5. Add Server Profile modal
+        // 5. Add Server Profile modal (Nordic Studio refined form)
         if let Some(mut form) = self.profile_form.take() {
             let mut keep_open = true;
             let mut submit = false;
@@ -1686,53 +1748,87 @@ impl DtmGuiApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .default_width(440.0)
+                .default_width(460.0)
                 .frame(
                     Frame::new()
                         .fill(p.bg_card)
                         .stroke(Stroke::new(1.0_f32, p.border_strong))
-                        .corner_radius(CornerRadius::same(14))
-                        .inner_margin(Margin::same(20))
+                        .corner_radius(CornerRadius::same(16))
+                        .inner_margin(Margin::same(22))
                         .shadow(p.card_shadow),
                 )
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(bold_text(
-                            txt.t("新增服务器 Profile", "New Server Profile"),
-                            15.0,
-                            p.text_primary,
-                        ));
+                        let (icon_tile, _) =
+                            ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                        ui.painter()
+                            .rect_filled(icon_tile, CornerRadius::same(10), p.primary_bg);
+                        ui.painter().text(
+                            icon_tile.center(),
+                            egui::Align2::CENTER_CENTER,
+                            icons::HARD_DRIVES,
+                            egui::FontId::proportional(16.0),
+                            p.primary_fg,
+                        );
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(bold_text(
+                                txt.t("新增服务器 Profile", "New Server Profile"),
+                                15.0,
+                                p.text_primary,
+                            ));
+                            ui.label(
+                                RichText::new(txt.t(
+                                    "支持私钥与系统 ssh-agent，凭据零明文落盘",
+                                    "Private key & ssh-agent supported, zero plaintext secrets",
+                                ))
+                                .size(11.5)
+                                .color(p.text_muted),
+                            );
+                        });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ghost_button(ui, icons::X, p.text_muted).clicked() {
                                 keep_open = false;
                             }
                         });
                     });
-                    ui.add_space(12.0);
-                    egui::Grid::new("profile_form_grid")
-                        .num_columns(2)
-                        .spacing([12.0, 10.0])
-                        .show(ui, |ui| {
-                            ui.label(txt.t("名称", "Name"));
-                            ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(280.0));
-                            ui.end_row();
-                            ui.label(txt.t("主机 IP / 域名", "Host"));
-                            ui.add(egui::TextEdit::singleline(&mut form.host).desired_width(280.0));
-                            ui.end_row();
-                            ui.label(txt.t("SSH 端口", "SSH Port"));
-                            ui.add(egui::TextEdit::singleline(&mut form.ssh_port).desired_width(100.0));
-                            ui.end_row();
-                            ui.label(txt.t("用户名", "Username"));
-                            ui.add(egui::TextEdit::singleline(&mut form.username).desired_width(280.0));
-                            ui.end_row();
-                            ui.label(txt.t("私钥路径", "Key Path"));
-                            ui.add(egui::TextEdit::singleline(&mut form.key_path).desired_width(280.0));
-                            ui.end_row();
-                        });
+
                     ui.add_space(16.0);
+
+                    ui.label(RichText::new(txt.t("显示名称", "Display Name")).size(11.5).color(p.text_secondary));
+                    ui.add_space(3.0);
+                    styled_input(ui, &mut form.name, txt.t("例如：腾讯云开发底座", "e.g. Cloud Dev Server"), false, p);
+
+                    ui.add_space(10.0);
+                    ui.columns(3, |cols| {
+                        cols[0].vertical(|ui| {
+                            ui.label(RichText::new(txt.t("主机 IP / 域名", "Host")).size(11.5).color(p.text_secondary));
+                            ui.add_space(3.0);
+                            styled_input(ui, &mut form.host, "203.0.113.10", true, p);
+                        });
+                        cols[1].vertical(|ui| {
+                            ui.label(RichText::new(txt.t("登录用户名", "Username")).size(11.5).color(p.text_secondary));
+                            ui.add_space(3.0);
+                            styled_input(ui, &mut form.username, "ubuntu", true, p);
+                        });
+                        cols[2].vertical(|ui| {
+                            ui.label(RichText::new(txt.t("SSH 端口", "Port")).size(11.5).color(p.text_secondary));
+                            ui.add_space(3.0);
+                            styled_input(ui, &mut form.ssh_port, "22", true, p);
+                        });
+                    });
+
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(txt.t("私钥路径（留空则使用系统 ssh-agent）", "Private Key Path (empty = ssh-agent)")).size(11.5).color(p.text_secondary));
+                    ui.add_space(3.0);
+                    styled_input(ui, &mut form.key_path, "~/.ssh/id_rsa", true, p);
+
+                    ui.add_space(18.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if primary_button(ui, icons::CHECK, txt.t("保存", "Save"), p).clicked()
+                            if primary_button(ui, icons::CHECK, txt.t("保存服务器", "Save Server"), p).clicked()
                             {
                                 submit = true;
                                 keep_open = false;
@@ -1791,6 +1887,7 @@ impl DtmGuiApp {
                     env_file_path: None,
                     env_cloud_overrides: Default::default(),
                     env_local_overrides: Default::default(),
+                    db: Default::default(),
                 };
                 self.ipc.send(IpcRequest::UpsertProfile { profile });
                 self.ipc.send(IpcRequest::GetSnapshot);
@@ -1801,7 +1898,7 @@ impl DtmGuiApp {
             }
         }
 
-        // 6. Add Tunnel Rule modal
+        // 6. Add Tunnel Rule modal (Nordic Studio refined form with live service badge & segmented controls)
         if let Some(mut form) = self.tunnel_form.take() {
             let mut keep_open = true;
             let mut submit = false;
@@ -1810,78 +1907,182 @@ impl DtmGuiApp {
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-                .default_width(440.0)
+                .default_width(470.0)
                 .frame(
                     Frame::new()
                         .fill(p.bg_card)
                         .stroke(Stroke::new(1.0_f32, p.border_strong))
-                        .corner_radius(CornerRadius::same(14))
-                        .inner_margin(Margin::same(20))
+                        .corner_radius(CornerRadius::same(16))
+                        .inner_margin(Margin::same(22))
                         .shadow(p.card_shadow),
                 )
                 .show(ctx, |ui| {
+                    // Header with live preview of colored service badge
                     ui.horizontal(|ui| {
-                        ui.label(bold_text(
-                            txt.t("新增端口转发规则", "New Tunnel Rule"),
-                            15.0,
-                            p.text_primary,
-                        ));
+                        service_badge(ui, form.service);
+                        ui.add_space(4.0);
+                        ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 1.0;
+                            ui.label(bold_text(
+                                txt.t("新增端口转发规则", "New Tunnel Rule"),
+                                15.0,
+                                p.text_primary,
+                            ));
+                            let preview_route = match form.mode {
+                                ForwardMode::Local => format!(
+                                    "127.0.0.1:{}  →  127.0.0.1:{}",
+                                    form.local_port, form.remote_port
+                                ),
+                                ForwardMode::Remote => format!(
+                                    "127.0.0.1:{}  ←  127.0.0.1:{}",
+                                    form.local_port, form.remote_port
+                                ),
+                                ForwardMode::DynamicSocks5 => {
+                                    format!("SOCKS5  127.0.0.1:{}", form.local_port)
+                                }
+                            };
+                            ui.label(
+                                RichText::new(preview_route)
+                                    .monospace()
+                                    .size(11.5)
+                                    .color(p.text_muted),
+                            );
+                        });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ghost_button(ui, icons::X, p.text_muted).clicked() {
                                 keep_open = false;
                             }
                         });
                     });
-                    ui.add_space(12.0);
-                    egui::Grid::new("tunnel_form_grid")
-                        .num_columns(2)
-                        .spacing([12.0, 10.0])
-                        .show(ui, |ui| {
-                            ui.label(txt.t("名称", "Name"));
-                            ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(260.0));
-                            ui.end_row();
-                            ui.label(txt.t("服务类型", "Service"));
-                            egui::ComboBox::from_id_salt("tunnel_svc_combo")
-                                .selected_text(format!("{:?}", form.service))
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut form.service, ServiceKind::Postgres, "PostgreSQL");
-                                    ui.selectable_value(&mut form.service, ServiceKind::Redis, "Redis");
-                                    ui.selectable_value(&mut form.service, ServiceKind::Neo4jBolt, "Neo4j Bolt");
-                                    ui.selectable_value(&mut form.service, ServiceKind::Neo4jHttp, "Neo4j Browser");
-                                    ui.selectable_value(&mut form.service, ServiceKind::Socks5, "SOCKS5");
-                                    ui.selectable_value(&mut form.service, ServiceKind::Custom, "Custom");
-                                });
-                            ui.end_row();
-                            ui.label(txt.t("转发模式", "Mode"));
-                            egui::ComboBox::from_id_salt("tunnel_mode_combo")
-                                .selected_text(format!("{:?}", form.mode))
-                                .show_ui(ui, |ui| {
-                                    ui.selectable_value(&mut form.mode, ForwardMode::Local, "Local (-L)");
-                                    ui.selectable_value(&mut form.mode, ForwardMode::Remote, "Remote (-R)");
-                                    ui.selectable_value(&mut form.mode, ForwardMode::DynamicSocks5, "SOCKS5 (-D)");
-                                });
-                            ui.end_row();
-                            ui.label(txt.t("本地端口", "Local Port"));
-                            ui.add(egui::TextEdit::singleline(&mut form.local_port).desired_width(120.0));
-                            ui.end_row();
-                            ui.label(txt.t("远端端口", "Remote Port"));
-                            ui.add(egui::TextEdit::singleline(&mut form.remote_port).desired_width(120.0));
-                            ui.end_row();
-                            ui.label(txt.t("关联容器名", "Container"));
-                            ui.add(
-                                egui::TextEdit::singleline(&mut form.linked_container)
-                                    .hint_text(txt.t("可选，用于按需唤醒", "Optional"))
-                                    .desired_width(260.0),
-                            );
-                            ui.end_row();
-                            ui.label(txt.t("自动唤醒容器", "Auto-Wake"));
-                            ui.checkbox(&mut form.auto_wake_container, "");
-                            ui.end_row();
-                        });
+
                     ui.add_space(16.0);
+
+                    // Service preset segmented pills (auto-fills default port!)
+                    ui.label(RichText::new(txt.t("服务预设", "Service Preset")).size(11.5).color(p.text_secondary));
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                        let presets = [
+                            (ServiceKind::Postgres, "PostgreSQL", "5432"),
+                            (ServiceKind::Redis, "Redis", "6379"),
+                            (ServiceKind::Neo4jBolt, "Neo4j", "7687"),
+                            (ServiceKind::Neo4jHttp, "Neo4j UI", "7474"),
+                            (ServiceKind::Socks5, "SOCKS5", "1080"),
+                            (ServiceKind::Custom, txt.t("自定义", "Custom"), ""),
+                        ];
+                        for (kind, label, default_port) in presets {
+                            if segment_pill(ui, label, form.service == kind, p).clicked() {
+                                form.service = kind;
+                                if form.name.is_empty() || presets.iter().any(|(_, l, _)| *l == form.name) {
+                                    form.name = label.to_string();
+                                }
+                                if !default_port.is_empty() {
+                                    form.local_port = default_port.to_string();
+                                    form.remote_port = default_port.to_string();
+                                }
+                                if kind == ServiceKind::Socks5 {
+                                    form.mode = ForwardMode::DynamicSocks5;
+                                } else if form.mode == ForwardMode::DynamicSocks5 {
+                                    form.mode = ForwardMode::Local;
+                                }
+                            }
+                        }
+                    });
+
+                    ui.add_space(12.0);
+
+                    // Name + Mode side by side
+                    ui.columns(2, |cols| {
+                        cols[0].vertical(|ui| {
+                            ui.label(RichText::new(txt.t("规则名称", "Rule Name")).size(11.5).color(p.text_secondary));
+                            ui.add_space(3.0);
+                            styled_input(ui, &mut form.name, "PostgreSQL", false, p);
+                        });
+                        cols[1].vertical(|ui| {
+                            ui.label(RichText::new(txt.t("转发模式", "Forward Mode")).size(11.5).color(p.text_secondary));
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 5.0;
+                                if segment_pill(ui, "-L 本地", form.mode == ForwardMode::Local, p).clicked() {
+                                    form.mode = ForwardMode::Local;
+                                }
+                                if segment_pill(ui, "-R 远程", form.mode == ForwardMode::Remote, p).clicked() {
+                                    form.mode = ForwardMode::Remote;
+                                }
+                                if segment_pill(ui, "-D 代理", form.mode == ForwardMode::DynamicSocks5, p).clicked() {
+                                    form.mode = ForwardMode::DynamicSocks5;
+                                }
+                            });
+                        });
+                    });
+
+                    ui.add_space(10.0);
+
+                    // Ports 2-column pair
+                    ui.columns(2, |cols| {
+                        cols[0].vertical(|ui| {
+                            ui.label(RichText::new(txt.t("本地监听端口", "Local Port")).size(11.5).color(p.text_secondary));
+                            ui.add_space(3.0);
+                            styled_input(ui, &mut form.local_port, "5432", true, p);
+                        });
+                        cols[1].vertical(|ui| {
+                            let rlabel = if form.mode == ForwardMode::DynamicSocks5 {
+                                txt.t("远端端口（SOCKS5 无需填写）", "Remote Port (unused)")
+                            } else {
+                                txt.t("远端目标端口", "Remote Port")
+                            };
+                            ui.label(RichText::new(rlabel).size(11.5).color(p.text_secondary));
+                            ui.add_space(3.0);
+                            ui.add_enabled_ui(form.mode != ForwardMode::DynamicSocks5, |ui| {
+                                styled_input(ui, &mut form.remote_port, "5432", true, p);
+                            });
+                        });
+                    });
+
+                    ui.add_space(12.0);
+
+                    // Inset sub-card for Docker Auto-Wake linkage
+                    subtle_card_frame(p).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.label(bold_text(
+                                    txt.t("关联远端容器按需唤醒", "Auto-Wake Linked Container"),
+                                    12.5,
+                                    p.text_primary,
+                                ));
+                                ui.label(
+                                    RichText::new(txt.t(
+                                        "启动隧道时若容器已停止，自动执行 docker start",
+                                        "Starts linked remote container automatically if stopped",
+                                    ))
+                                    .size(11.0)
+                                    .color(p.text_muted),
+                                );
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if toggle_switch(ui, form.auto_wake_container, p).clicked() {
+                                    form.auto_wake_container = !form.auto_wake_container;
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+                        styled_input(
+                            ui,
+                            &mut form.linked_container,
+                            txt.t("容器名，例如 comet-postgres（可选）", "Container name, e.g. postgres (optional)"),
+                            true,
+                            p,
+                        );
+                    });
+
+                    ui.add_space(16.0);
+                    hairline_divider(ui, p);
+                    ui.add_space(12.0);
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if primary_button(ui, icons::CHECK, txt.t("保存", "Save"), p).clicked()
+                            if primary_button(ui, icons::CHECK, txt.t("保存规则", "Save Rule"), p).clicked()
                             {
                                 submit = true;
                                 keep_open = false;
@@ -2022,32 +2223,33 @@ impl eframe::App for DtmGuiApp {
                                     self.render_diagnostics_view(ui, &palette, &txt)
                                 }
                                 ActiveTab::DataQuery => {
-                                    bento_card(&palette).show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                RichText::new(icons::DATABASE)
-                                                    .size(16.0)
-                                                    .color(palette.accent),
-                                            );
-                                            ui.label(bold_text(
-                                                txt.t(
-                                                    "轻量只读查库与外联联动",
-                                                    "Lightweight Data Query",
-                                                ),
-                                                14.5,
-                                                palette.text_primary,
-                                            ));
+                                    let active_profile = self
+                                        .current_profile_id()
+                                        .and_then(|pid| {
+                                            self.snapshot
+                                                .config
+                                                .profiles
+                                                .iter()
+                                                .find(|pr| pr.id == pid)
+                                                .cloned()
                                         });
-                                        ui.add_space(6.0);
-                                        ui.label(
-                                            RichText::new(txt.t(
-                                                "支持默认只读锁的 PostgreSQL / Redis / Neo4j 查询、Snippets 收藏与外部客户端一键联动。",
-                                                "Read-only-by-default PostgreSQL, Redis, and Neo4j queries with snippets and external client launch.",
-                                            ))
-                                            .color(palette.text_secondary),
-                                        );
-                                    });
+                                    let snippets = self.snapshot.config.snippets.clone();
+                                    let tools = self.snapshot.config.external_tools.clone();
+                                    let mut pending_toast: Option<(String, bool)> = None;
+                                    render_data_query_view(
+                                        &mut self.data_view,
+                                        active_profile.as_ref(),
+                                        &snippets,
+                                        &tools,
+                                        &self.ipc,
+                                        ui,
+                                        &palette,
+                                        &txt,
+                                        |msg, is_err| pending_toast = Some((msg, is_err)),
+                                    );
+                                    if let Some((msg, is_err)) = pending_toast {
+                                        self.show_toast(msg, is_err);
+                                    }
                                 }
                                 ActiveTab::Sync => {
                                     let st = &self.snapshot.snapshot_stats;
@@ -2115,6 +2317,29 @@ impl eframe::App for DtmGuiApp {
             });
 
         self.render_modals(ctx, &palette, &txt);
+        {
+            let active_profile = self.current_profile_id().and_then(|pid| {
+                self.snapshot
+                    .config
+                    .profiles
+                    .iter()
+                    .find(|pr| pr.id == pid)
+                    .cloned()
+            });
+            let mut pending_toast: Option<(String, bool)> = None;
+            render_db_settings_modal(
+                &mut self.data_view,
+                active_profile.as_ref(),
+                &self.ipc,
+                ctx,
+                &palette,
+                &txt,
+                |msg, is_err| pending_toast = Some((msg, is_err)),
+            );
+            if let Some((msg, is_err)) = pending_toast {
+                self.show_toast(msg, is_err);
+            }
+        }
         self.render_floating_toast(ctx, &palette);
     }
 }

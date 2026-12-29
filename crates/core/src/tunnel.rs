@@ -121,12 +121,11 @@ impl TunnelManager {
         );
         let _ = events_tx.send(IpcEvent::TunnelStatusChanged(initial_status));
 
-        // Spawn lightweight 1s throughput rate & idle reminder sampler while the tunnel is active.
+        // Spawn lightweight 1s throughput rate & two-layer health probe sampler while the tunnel is active.
         spawn_rate_sampler(
             counters.clone(),
             status.clone(),
-            rule.linked_container.clone(),
-            rule.idle_remind_mins,
+            rule.clone(),
             events_tx.clone(),
             cancel.clone(),
         );
@@ -216,20 +215,21 @@ impl Default for TunnelManager {
 fn spawn_rate_sampler(
     counters: Arc<TunnelCounters>,
     status: Arc<RwLock<TunnelRuntimeStatus>>,
-    linked_container: Option<String>,
-    idle_remind_mins: Option<u32>,
+    rule: TunnelRule,
     events_tx: broadcast::Sender<IpcEvent>,
     cancel: CancellationToken,
 ) {
     tokio::spawn(async move {
         let mut prev_tx = 0u64;
         let mut prev_rx = 0u64;
+        let mut tick_count = 0u64;
         let mut interval = tokio::time::interval(Duration::from_secs(1));
 
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => break,
                 _ = interval.tick() => {
+                    tick_count = tick_count.wrapping_add(1);
                     let cur_tx = counters.bytes_tx.load(Ordering::Relaxed);
                     let cur_rx = counters.bytes_rx.load(Ordering::Relaxed);
                     let tx_rate = cur_tx.saturating_sub(prev_tx);
@@ -241,12 +241,14 @@ fn spawn_rate_sampler(
                     counters.rx_rate_bps.store(rx_rate, Ordering::Relaxed);
 
                     let active_conns = counters.active_connections.load(Ordering::Relaxed);
+                    let is_connected = matches!(status.read().await.state, TunnelState::Connected);
+
                     if tx_rate > 0 || rx_rate > 0 || active_conns > 0 {
                         counters.idle_secs.store(0, Ordering::Relaxed);
                         counters.idle_reminded.store(false, Ordering::Relaxed);
-                    } else if let (Some(cname), Some(mins)) = (&linked_container, idle_remind_mins) {
-                        let st_guard = status.read().await;
-                        if matches!(st_guard.state, TunnelState::Connected) {
+                    } else if let (Some(cname), Some(mins)) = (&rule.linked_container, rule.idle_remind_mins) {
+                        if is_connected {
+                            let st_guard = status.read().await;
                             let idle = counters.idle_secs.fetch_add(1, Ordering::Relaxed) + 1;
                             if idle >= (mins as u64) * 60
                                 && !counters.idle_reminded.swap(true, Ordering::Relaxed)
@@ -261,7 +263,28 @@ fn spawn_rate_sampler(
                         }
                     }
 
-                    if tx_rate > 0 || rx_rate > 0 {
+                    // Run two-layer application health probe every 15s (and on tick 2 after startup).
+                    let mut probe_changed = false;
+                    if is_connected
+                        && matches!(rule.mode, ForwardMode::Local)
+                        && (tick_count == 2 || tick_count % 15 == 0)
+                    {
+                        if let Some((healthy, rtt_ms)) =
+                            crate::db::probe_local_service(rule.service, &rule.local_host, rule.local_port).await
+                        {
+                            let mut st = status.write().await;
+                            if let Some(prev_rtt) = st.rtt_ms {
+                                st.rtt_jitter_ms = Some(prev_rtt.abs_diff(rtt_ms));
+                            }
+                            st.rtt_ms = Some(rtt_ms);
+                            if st.service_healthy != Some(healthy) {
+                                probe_changed = true;
+                            }
+                            st.service_healthy = Some(healthy);
+                        }
+                    }
+
+                    if tx_rate > 0 || rx_rate > 0 || probe_changed {
                         let mut st = status.read().await.clone();
                         st.active_connections = active_conns;
                         st.bytes_tx = cur_tx;

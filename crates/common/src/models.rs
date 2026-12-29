@@ -181,6 +181,60 @@ pub struct PendingPrompt {
     pub detail: PromptKind,
 }
 
+/// Tabular or key-value result returned by the lightweight database query service.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DbQueryResult {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+    pub elapsed_ms: u32,
+    pub truncated: bool,
+    pub notice: Option<String>,
+}
+
+impl DbQueryResult {
+    /// Formats the query result into RFC 4180 CSV text.
+    pub fn to_csv(&self) -> String {
+        fn escape_csv(cell: &str) -> String {
+            if cell.contains(',') || cell.contains('"') || cell.contains('\n') || cell.contains('\r')
+            {
+                format!("\"{}\"", cell.replace('"', "\"\""))
+            } else {
+                cell.to_string()
+            }
+        }
+
+        let mut out = String::new();
+        if !self.columns.is_empty() {
+            let hdr: Vec<String> = self.columns.iter().map(|c| escape_csv(c)).collect();
+            out.push_str(&hdr.join(","));
+            out.push('\n');
+        }
+        for row in &self.rows {
+            let cells: Vec<String> = row.iter().map(|c| escape_csv(c)).collect();
+            out.push_str(&cells.join(","));
+            out.push('\n');
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvKeyDiff {
+    pub key: String,
+    pub current_value: Option<String>,
+    pub expected_cloud: Option<String>,
+    pub matches_tunnel: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnvInspectionReport {
+    pub profile_id: String,
+    pub env_path: String,
+    pub exists: bool,
+    pub diffs: Vec<EnvKeyDiff>,
+    pub summary: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FullSnapshot {
     pub config: AppConfig,
