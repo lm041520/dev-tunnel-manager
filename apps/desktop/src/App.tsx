@@ -628,6 +628,7 @@ export const App: React.FC = () => {
               profile={activeProfile}
               metrics={activeMetrics}
               tunnels={snapshot.tunnels}
+              containers={snapshot.containers}
               onStartTunnel={(pid, tid) =>
                 callAction({ type: "start_tunnel", profile_id: pid, tunnel_id: tid })
               }

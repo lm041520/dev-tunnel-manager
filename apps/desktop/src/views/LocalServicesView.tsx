@@ -1,6 +1,26 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import {
+  DndContext,
+  DragOverlay,
+  PointerSensor,
+  closestCenter,
+  defaultDropAnimationSideEffects,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragOverEvent,
+  type DragStartEvent,
+} from "@dnd-kit/core";
+import {
+  SortableContext,
+  arrayMove,
+  rectSortingStrategy,
+  useSortable,
+  verticalListSortingStrategy,
+} from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
+import {
   Play,
   Square,
   RotateCw,
@@ -16,6 +36,10 @@ import {
   Cpu,
   GripVertical,
 } from "lucide-react";
+import type { LocalServiceConfig, LocalServiceRuntimeStatus } from "../types";
+import { SpotlightCard } from "../components/SpotlightCard";
+import { Modal } from "../components/Modal";
+import { formatUptime } from "../lib/format";
 
 const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
 function stripAnsi(s: string): string {
@@ -24,7 +48,6 @@ function stripAnsi(s: string): string {
 
 function classifyLogColor(line: string): string {
   if (line.startsWith("[DTM]")) return "text-[var(--accent)] font-medium";
-  // Match explicit log severity first so logger names like "uvicorn.error" with INFO aren't painted red.
   if (/\bINFO\b/.test(line) && !/\b(ERROR|CRITICAL|FATAL|TRACEBACK)\b/i.test(line)) {
     return "text-[var(--text-secondary)]";
   }
@@ -39,10 +62,315 @@ function classifyLogColor(line: string): string {
   }
   return "text-[var(--text-secondary)]";
 }
-import type { LocalServiceConfig, LocalServiceRuntimeStatus } from "../types";
-import { SpotlightCard } from "../components/SpotlightCard";
-import { Modal } from "../components/Modal";
-import { formatUptime } from "../lib/format";
+
+function renderStatusPill(rt?: LocalServiceRuntimeStatus) {
+  const st = rt?.state.state ?? "stopped";
+  if (st === "running") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/12 text-emerald-600 font-medium shrink-0">
+        ● 运行中{rt?.port_ready ? " · 端口活" : ""}
+      </span>
+    );
+  }
+  if (st === "starting") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-amber-500/12 text-amber-600 font-medium shrink-0">
+        ● 启动中...
+      </span>
+    );
+  }
+  if (st === "exited" && rt?.state.state === "exited") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-rose-500/12 text-rose-600 shrink-0">
+        ● 已退出 ({rt.state.code ?? "?"})
+      </span>
+    );
+  }
+  if (st === "error") {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-rose-500/12 text-rose-600 shrink-0">
+        ● 异常
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[var(--subtle)] text-[var(--text-muted)] shrink-0">
+      ● 已停止
+    </span>
+  );
+}
+
+interface SortableServiceCardProps {
+  svc: LocalServiceConfig;
+  rt?: LocalServiceRuntimeStatus;
+  onStart: () => void;
+  onStop: () => void;
+  onRestart: () => void;
+  onLogs: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+}
+
+const SortableServiceCard: React.FC<SortableServiceCardProps> = ({
+  svc,
+  rt,
+  onStart,
+  onStop,
+  onRestart,
+  onLogs,
+  onEdit,
+  onDelete,
+}) => {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: `card:${svc.id}` });
+
+  const st = rt?.state.state ?? "stopped";
+  const isRunning = st === "running" || st === "starting";
+
+  const style: React.CSSProperties = {
+    transform: CSS.Translate.toString(transform),
+    transition: transition ?? "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)",
+    zIndex: isDragging ? 30 : undefined,
+  };
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={isDragging ? "opacity-30" : ""}
+    >
+      <SpotlightCard
+        hoverLift={!isDragging}
+        spotlightColor={
+          isRunning ? "rgba(16, 185, 129, 0.13)" : "rgba(79, 108, 245, 0.09)"
+        }
+        className={`p-4 group flex flex-col justify-between gap-3 h-full ${
+          isDragging ? "ring-2 ring-[var(--accent)]/50 border-dashed" : ""
+        }`}
+      >
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2 select-none">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <button
+                type="button"
+                {...attributes}
+                {...listeners}
+                title="按住拖动调整顺序或跨组移动"
+                className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1 -ml-1 rounded hover:bg-[var(--hover)] shrink-0 touch-none"
+              >
+                <GripVertical className="w-3.5 h-3.5" />
+              </button>
+              <span className="text-[14px] font-semibold truncate">{svc.name}</span>
+              {svc.port && (
+                <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-secondary)]">
+                  :{svc.port}
+                </span>
+              )}
+            </div>
+            {renderStatusPill(rt)}
+          </div>
+
+          <div
+            className="font-mono text-[11.5px] text-[var(--text-secondary)] truncate"
+            title={svc.command}
+          >
+            {svc.command}
+          </div>
+          {svc.cwd && (
+            <div
+              className="flex items-center gap-1 font-mono text-[11px] text-[var(--text-muted)] truncate"
+              title={svc.cwd}
+            >
+              <FolderOpen className="w-3 h-3 shrink-0" />
+              <span className="truncate">{svc.cwd}</span>
+            </div>
+          )}
+        </div>
+
+        <div className="pt-2.5 border-t border-[var(--border)] flex items-center justify-between gap-2 text-[11.5px]">
+          <div className="flex items-center gap-1.5">
+            {isRunning ? (
+              <>
+                <button
+                  onClick={onStop}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-600 hover:bg-rose-500/20 font-medium transition cursor-pointer"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  停止
+                </button>
+                <button
+                  onClick={onRestart}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] transition cursor-pointer"
+                  title="重启服务"
+                >
+                  <RotateCw className="w-3 h-3" />
+                </button>
+              </>
+            ) : (
+              <button
+                onClick={onStart}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/12 text-emerald-600 hover:bg-emerald-500/20 font-medium transition cursor-pointer"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                启动
+              </button>
+            )}
+            <button
+              onClick={onLogs}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] transition cursor-pointer"
+            >
+              <FileText className="w-3 h-3" />
+              日志
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 text-[var(--text-muted)]">
+            {isRunning && rt?.started_at && (
+              <span className="font-mono text-[10.5px] mr-1">
+                {formatUptime(rt.started_at)}
+              </span>
+            )}
+            <button
+              onClick={onEdit}
+              title="编辑服务"
+              className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-[var(--text-primary)] transition cursor-pointer"
+            >
+              <Pencil className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={onDelete}
+              title="删除服务"
+              className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-rose-600 transition cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      </SpotlightCard>
+    </div>
+  );
+};
+
+interface SortableServiceGroupProps {
+  groupName: string;
+  items: LocalServiceConfig[];
+  runtimeMap: Map<string, LocalServiceRuntimeStatus>;
+  onStartGroup: () => void;
+  onStopGroup: () => void;
+  onStartService: (id: string) => void;
+  onStopService: (id: string) => void;
+  onRestartService: (id: string) => void;
+  onOpenLogs: (id: string) => void;
+  onEditService: (svc: LocalServiceConfig) => void;
+  onDeleteService: (id: string) => void;
+}
+
+const SortableServiceGroup: React.FC<SortableServiceGroupProps> = ({
+  groupName,
+  items,
+  runtimeMap,
+  onStartGroup,
+  onStopGroup,
+  onStartService,
+  onStopService,
+  onRestartService,
+  onOpenLogs,
+  onEditService,
+  onDeleteService,
+}) => {
+  const {
+    attributes,
+    listeners,
+    setNodeRef,
+    transform,
+    transition,
+    isDragging,
+  } = useSortable({ id: `group:${groupName}` });
+
+  const style: React.CSSProperties = {
+    transform: CSS.Translate.toString(transform),
+    transition: transition ?? "transform 240ms cubic-bezier(0.22, 1, 0.36, 1)",
+    zIndex: isDragging ? 25 : undefined,
+  };
+
+  const groupRunning = items.filter((s) => {
+    const st = runtimeMap.get(s.id)?.state.state;
+    return st === "running" || st === "starting";
+  }).length;
+
+  return (
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={`space-y-2.5 rounded-2xl p-2 -mx-2 ${
+        isDragging ? "opacity-35 ring-2 ring-[var(--accent)]/50 border-dashed" : ""
+      }`}
+    >
+      <div className="flex items-center justify-between px-1 select-none">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            {...attributes}
+            {...listeners}
+            title="按住拖动调整小组顺序"
+            className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1 -ml-1 rounded hover:bg-[var(--hover)] touch-none"
+          >
+            <GripVertical className="w-3.5 h-3.5" />
+          </button>
+          <span className="text-[13.5px] font-semibold">{groupName}</span>
+          <span className="font-mono text-[11px] text-[var(--text-muted)]">
+            {groupRunning}/{items.length}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={onStartGroup}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-emerald-500/12 text-emerald-600 hover:bg-emerald-500/20 transition cursor-pointer"
+          >
+            <Play className="w-3 h-3 fill-current" />
+            启动全组
+          </button>
+          {groupRunning > 0 && (
+            <button
+              onClick={onStopGroup}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
+            >
+              <Square className="w-3 h-3 fill-current" />
+              停止全组
+            </button>
+          )}
+        </div>
+      </div>
+
+      <SortableContext
+        items={items.map((s) => `card:${s.id}`)}
+        strategy={rectSortingStrategy}
+      >
+        <div className="grid grid-cols-2 gap-3.5">
+          {items.map((svc) => (
+            <SortableServiceCard
+              key={svc.id}
+              svc={svc}
+              rt={runtimeMap.get(svc.id)}
+              onStart={() => onStartService(svc.id)}
+              onStop={() => onStopService(svc.id)}
+              onRestart={() => onRestartService(svc.id)}
+              onLogs={() => onOpenLogs(svc.id)}
+              onEdit={() => onEditService(svc)}
+              onDelete={() => onDeleteService(svc.id)}
+            />
+          ))}
+        </div>
+      </SortableContext>
+    </div>
+  );
+};
 
 interface LocalServicesViewProps {
   services: LocalServiceConfig[];
@@ -90,123 +418,17 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
   const [autoScroll, setAutoScroll] = useState(true);
   const logEndRef = useRef<HTMLDivElement>(null);
 
-  // Pointer-based drag-and-drop state (100% reliable inside Tauri WebView2)
-  const [dragState, setDragState] = useState<{
-    kind: "group" | "card";
-    id: string;
-    label: string;
-    x: number;
-    y: number;
-  } | null>(null);
-  const [dragOverKey, setDragOverKey] = useState<string | null>(null);
-  const dragOverRef = useRef<string | null>(null);
-  const servicesRef = useRef(services);
-  servicesRef.current = services;
-  const groupedRef = useRef<[string, LocalServiceConfig[]][]>([]);
+  // Live draft state during dragging so cards/groups physically displace smoothly at 60fps
+  const [draftServices, setDraftServices] = useState<LocalServiceConfig[] | null>(null);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+  const draftRef = useRef<LocalServiceConfig[] | null>(null);
+  draftRef.current = draftServices;
 
-  const reorderGroups = (fromGroup: string, toGroup: string) => {
-    if (fromGroup === toGroup) return;
-    const curGrouped = groupedRef.current;
-    const names = curGrouped.map(([g]) => g);
-    const fi = names.indexOf(fromGroup);
-    const ti = names.indexOf(toGroup);
-    if (fi < 0 || ti < 0) return;
-    const nextNames = [...names];
-    const [moved] = nextNames.splice(fi, 1);
-    nextNames.splice(ti, 0, moved);
-    const byGroup = new Map(curGrouped);
-    const flattened: LocalServiceConfig[] = [];
-    for (const g of nextNames) {
-      flattened.push(...(byGroup.get(g) ?? []));
-    }
-    onReorderServices(flattened);
-  };
+  const displayServices = draftServices ?? services;
 
-  const reorderCard = (fromServiceId: string, toServiceId: string) => {
-    if (fromServiceId === toServiceId) return;
-    const cur = servicesRef.current;
-    const target = cur.find((s) => s.id === toServiceId);
-    if (!target) return;
-    const next = [...cur];
-    const fromIdx = next.findIndex((s) => s.id === fromServiceId);
-    if (fromIdx < 0) return;
-    const [moved] = next.splice(fromIdx, 1);
-    const updatedMoved: LocalServiceConfig = {
-      ...moved,
-      group: target.group,
-    };
-    const toIdx = next.findIndex((s) => s.id === toServiceId);
-    next.splice(toIdx, 0, updatedMoved);
-    onReorderServices(next);
-  };
-
-  const moveCardToGroup = (fromServiceId: string, targetGroup: string) => {
-    const cur = servicesRef.current;
-    const next = [...cur];
-    const fromIdx = next.findIndex((s) => s.id === fromServiceId);
-    if (fromIdx < 0) return;
-    if ((next[fromIdx].group || "默认分组") === targetGroup) return;
-    const [moved] = next.splice(fromIdx, 1);
-    next.push({ ...moved, group: targetGroup });
-    onReorderServices(next);
-  };
-
-  useEffect(() => {
-    if (!dragState) return;
-    const { kind, id } = dragState;
-    const onMove = (e: PointerEvent) => {
-      setDragState((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
-      const els = document.elementsFromPoint(e.clientX, e.clientY);
-      let nextKey: string | null = null;
-      if (kind === "group") {
-        const hitGroup = els
-          .map((el) =>
-            (el as HTMLElement).closest?.("[data-local-group]")?.getAttribute("data-local-group")
-          )
-          .find((v): v is string => Boolean(v));
-        if (hitGroup && hitGroup !== id) nextKey = `group:${hitGroup}`;
-      } else {
-        const hitCard = els
-          .map((el) =>
-            (el as HTMLElement).closest?.("[data-local-card]")?.getAttribute("data-local-card")
-          )
-          .find((v): v is string => Boolean(v));
-        if (hitCard && hitCard !== id) {
-          nextKey = `card:${hitCard}`;
-        } else {
-          const hitGroup = els
-            .map((el) =>
-              (el as HTMLElement).closest?.("[data-local-group]")?.getAttribute("data-local-group")
-            )
-            .find((v): v is string => Boolean(v));
-          if (hitGroup) nextKey = `group-drop:${hitGroup}`;
-        }
-      }
-      dragOverRef.current = nextKey;
-      setDragOverKey(nextKey);
-    };
-    const onUp = () => {
-      const targetKey = dragOverRef.current;
-      if (targetKey) {
-        if (kind === "group" && targetKey.startsWith("group:")) {
-          reorderGroups(id, targetKey.slice("group:".length));
-        } else if (kind === "card" && targetKey.startsWith("card:")) {
-          reorderCard(id, targetKey.slice("card:".length));
-        } else if (kind === "card" && targetKey.startsWith("group-drop:")) {
-          moveCardToGroup(id, targetKey.slice("group-drop:".length));
-        }
-      }
-      dragOverRef.current = null;
-      setDragState(null);
-      setDragOverKey(null);
-    };
-    window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    return () => {
-      window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-    };
-  }, [dragState?.kind, dragState?.id]);
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } })
+  );
 
   const runtimeMap = useMemo(() => {
     const m = new Map<string, LocalServiceRuntimeStatus>();
@@ -216,15 +438,14 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
 
   const grouped = useMemo(() => {
     const map = new Map<string, LocalServiceConfig[]>();
-    for (const svc of services) {
+    for (const svc of displayServices) {
       const g = svc.group?.trim() || "默认分组";
       const arr = map.get(g) ?? [];
       arr.push(svc);
       map.set(g, arr);
     }
     return Array.from(map.entries());
-  }, [services]);
-  groupedRef.current = grouped;
+  }, [displayServices]);
 
   const runningCount = useMemo(
     () =>
@@ -252,6 +473,95 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
       logEndRef.current?.scrollIntoView({ behavior: "auto" });
     }
   }, [activeLines.length, logServiceId, autoScroll]);
+
+  const handleDragStart = (event: DragStartEvent) => {
+    setActiveDragId(String(event.active.id));
+    setDraftServices([...services]);
+  };
+
+  const handleDragOver = (event: DragOverEvent) => {
+    const { active, over } = event;
+    if (!over || active.id === over.id) return;
+    const activeStr = String(active.id);
+    const overStr = String(over.id);
+
+    setDraftServices((prev) => {
+      const list = prev ?? [...services];
+      if (activeStr.startsWith("group:") && overStr.startsWith("group:")) {
+        const fromGroup = activeStr.slice("group:".length);
+        const toGroup = overStr.slice("group:".length);
+        if (fromGroup === toGroup) return list;
+        const map = new Map<string, LocalServiceConfig[]>();
+        for (const s of list) {
+          const g = s.group?.trim() || "默认分组";
+          const arr = map.get(g) ?? [];
+          arr.push(s);
+          map.set(g, arr);
+        }
+        const names = Array.from(map.keys());
+        const fi = names.indexOf(fromGroup);
+        const ti = names.indexOf(toGroup);
+        if (fi < 0 || ti < 0) return list;
+        const nextNames = arrayMove(names, fi, ti);
+        return nextNames.flatMap((g) => map.get(g) ?? []);
+      }
+
+      if (activeStr.startsWith("card:")) {
+        const fromId = activeStr.slice("card:".length);
+        const fromIdx = list.findIndex((s) => s.id === fromId);
+        if (fromIdx < 0) return list;
+
+        if (overStr.startsWith("card:")) {
+          const toId = overStr.slice("card:".length);
+          const toIdx = list.findIndex((s) => s.id === toId);
+          if (toIdx < 0 || fromIdx === toIdx) return list;
+          const next = [...list];
+          const [moved] = next.splice(fromIdx, 1);
+          const targetGroup = list[toIdx].group;
+          next.splice(toIdx, 0, { ...moved, group: targetGroup });
+          return next;
+        }
+
+        if (overStr.startsWith("group:")) {
+          const targetGroup = overStr.slice("group:".length);
+          if ((list[fromIdx].group?.trim() || "默认分组") === targetGroup) return list;
+          const next = [...list];
+          const [moved] = next.splice(fromIdx, 1);
+          next.push({ ...moved, group: targetGroup });
+          return next;
+        }
+      }
+      return list;
+    });
+  };
+
+  const handleDragEnd = () => {
+    const finalOrder = draftRef.current;
+    setActiveDragId(null);
+    setDraftServices(null);
+    if (finalOrder) {
+      const changed =
+        finalOrder.length === services.length &&
+        finalOrder.some(
+          (s, i) => s.id !== services[i]?.id || s.group !== services[i]?.group
+        );
+      if (changed) {
+        onReorderServices(finalOrder);
+      }
+    }
+  };
+
+  const activeCardOverlay = useMemo(() => {
+    if (!activeDragId?.startsWith("card:")) return null;
+    const id = activeDragId.slice("card:".length);
+    return displayServices.find((s) => s.id === id) ?? null;
+  }, [activeDragId, displayServices]);
+
+  const activeGroupOverlay = useMemo(() => {
+    if (!activeDragId?.startsWith("group:")) return null;
+    const g = activeDragId.slice("group:".length);
+    return grouped.find(([name]) => name === g) ?? null;
+  }, [activeDragId, grouped]);
 
   const openCreateModal = (defaultGroup?: string) => {
     setEditingId(null);
@@ -341,259 +651,82 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
           </button>
         </SpotlightCard>
       ) : (
-        <div className="space-y-5">
-          {grouped.map(([groupName, items]) => {
-            const groupRunning = items.filter((s) => {
-              const st = runtimeMap.get(s.id)?.state.state;
-              return st === "running" || st === "starting";
-            }).length;
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          onDragStart={handleDragStart}
+          onDragOver={handleDragOver}
+          onDragEnd={handleDragEnd}
+          onDragCancel={() => {
+            setActiveDragId(null);
+            setDraftServices(null);
+          }}
+        >
+          <SortableContext
+            items={grouped.map(([g]) => `group:${g}`)}
+            strategy={verticalListSortingStrategy}
+          >
+            <div className="space-y-4">
+              {grouped.map(([groupName, items]) => (
+                <SortableServiceGroup
+                  key={groupName}
+                  groupName={groupName}
+                  items={items}
+                  runtimeMap={runtimeMap}
+                  onStartGroup={() => onStartGroup(groupName)}
+                  onStopGroup={() => onStopGroup(groupName)}
+                  onStartService={onStartService}
+                  onStopService={onStopService}
+                  onRestartService={onRestartService}
+                  onOpenLogs={openLogs}
+                  onEditService={openEditModal}
+                  onDeleteService={onDeleteService}
+                />
+              ))}
+            </div>
+          </SortableContext>
 
-            return (
-              <div
-                key={groupName}
-                data-local-group={groupName}
-                className={`space-y-2.5 rounded-2xl p-2 -mx-2 transition-all ${
-                  dragOverKey === `group:${groupName}` ||
-                  dragOverKey === `group-drop:${groupName}`
-                    ? "ring-2 ring-[var(--accent)]/60 bg-[var(--accent)]/[0.03]"
-                    : ""
-                } ${
-                  dragState?.kind === "group" && dragState.id === groupName
-                    ? "opacity-55"
-                    : ""
-                }`}
-              >
-                <div className="flex items-center justify-between px-1 select-none">
-                  <div className="flex items-center gap-1.5">
-                    <span
-                      onPointerDown={(e) => {
-                        e.preventDefault();
-                        setDragState({
-                          kind: "group",
-                          id: groupName,
-                          label: `小组：${groupName}`,
-                          x: e.clientX,
-                          y: e.clientY,
-                        });
-                      }}
-                      title="按住拖动调整小组顺序"
-                      className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1 -ml-1 rounded hover:bg-[var(--hover)]"
-                    >
-                      <GripVertical className="w-3.5 h-3.5" />
+          <DragOverlay
+            dropAnimation={{
+              sideEffects: defaultDropAnimationSideEffects({
+                styles: { active: { opacity: "0.3" } },
+              }),
+            }}
+          >
+            {activeCardOverlay ? (
+              <div className="rounded-2xl bg-white dark:bg-[#1a1f2b] border border-[var(--accent)]/50 shadow-2xl p-4 scale-[1.02] space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <GripVertical className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                    <span className="text-[14px] font-semibold truncate">
+                      {activeCardOverlay.name}
                     </span>
-                    <span className="text-[13.5px] font-semibold">{groupName}</span>
-                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                      {groupRunning}/{items.length}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      onClick={() => onStartGroup(groupName)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-emerald-500/12 text-emerald-600 hover:bg-emerald-500/20 transition cursor-pointer"
-                    >
-                      <Play className="w-3 h-3 fill-current" />
-                      启动全组
-                    </button>
-                    {groupRunning > 0 && (
-                      <button
-                        onClick={() => onStopGroup(groupName)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
-                      >
-                        <Square className="w-3 h-3 fill-current" />
-                        停止全组
-                      </button>
+                    {activeCardOverlay.port && (
+                      <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-secondary)]">
+                        :{activeCardOverlay.port}
+                      </span>
                     )}
                   </div>
+                  {renderStatusPill(runtimeMap.get(activeCardOverlay.id))}
                 </div>
-
-                <div className="grid grid-cols-2 gap-3.5">
-                  {items.map((svc) => {
-                    const rt = runtimeMap.get(svc.id);
-                    const st = rt?.state.state ?? "stopped";
-                    const isRunning = st === "running" || st === "starting";
-
-                    let statusPill = (
-                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[var(--subtle)] text-[var(--text-muted)]">
-                        ● 已停止
-                      </span>
-                    );
-                    if (st === "running") {
-                      statusPill = (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/12 text-emerald-600 font-medium">
-                          ● 运行中{rt?.port_ready ? " · 端口活" : ""}
-                        </span>
-                      );
-                    } else if (st === "starting") {
-                      statusPill = (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-amber-500/12 text-amber-600 font-medium">
-                          ● 启动中...
-                        </span>
-                      );
-                    } else if (st === "exited" && rt?.state.state === "exited") {
-                      statusPill = (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-rose-500/12 text-rose-600">
-                          ● 已退出 ({rt.state.code ?? "?"})
-                        </span>
-                      );
-                    } else if (st === "error" && rt?.state.state === "error") {
-                      statusPill = (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-rose-500/12 text-rose-600">
-                          ● 异常
-                        </span>
-                      );
-                    }
-
-                    return (
-                      <div
-                        key={svc.id}
-                        data-local-card={svc.id}
-                        className={`rounded-2xl transition-all ${
-                          dragOverKey === `card:${svc.id}`
-                            ? "ring-2 ring-[var(--accent)] scale-[1.01]"
-                            : ""
-                        } ${
-                          dragState?.kind === "card" && dragState.id === svc.id
-                            ? "opacity-55"
-                            : ""
-                        }`}
-                      >
-                      <SpotlightCard
-                        hoverLift
-                        spotlightColor={
-                          isRunning
-                            ? "rgba(16, 185, 129, 0.13)"
-                            : "rgba(79, 108, 245, 0.09)"
-                        }
-                        className="p-4 group flex flex-col justify-between gap-3 h-full"
-                      >
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2 select-none">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span
-                                onPointerDown={(e) => {
-                                  e.preventDefault();
-                                  e.stopPropagation();
-                                  setDragState({
-                                    kind: "card",
-                                    id: svc.id,
-                                    label: svc.name,
-                                    x: e.clientX,
-                                    y: e.clientY,
-                                  });
-                                }}
-                                title="按住拖动调整卡片顺序或跨组移动"
-                                className="cursor-grab active:cursor-grabbing text-[var(--text-muted)] hover:text-[var(--text-primary)] p-1 -ml-1 rounded hover:bg-[var(--hover)] shrink-0"
-                              >
-                                <GripVertical className="w-3.5 h-3.5" />
-                              </span>
-                              <span className="text-[14px] font-semibold truncate">
-                                {svc.name}
-                              </span>
-                              {svc.port && (
-                                <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-secondary)]">
-                                  :{svc.port}
-                                </span>
-                              )}
-                            </div>
-                            {statusPill}
-                          </div>
-
-                          <div
-                            className="font-mono text-[11.5px] text-[var(--text-secondary)] truncate"
-                            title={svc.command}
-                          >
-                            {svc.command}
-                          </div>
-                          {svc.cwd && (
-                            <div
-                              className="flex items-center gap-1 font-mono text-[11px] text-[var(--text-muted)] truncate"
-                              title={svc.cwd}
-                            >
-                              <FolderOpen className="w-3 h-3 shrink-0" />
-                              <span className="truncate">{svc.cwd}</span>
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="pt-2.5 border-t border-[var(--border)] flex items-center justify-between gap-2 text-[11.5px]">
-                          <div className="flex items-center gap-1.5">
-                            {isRunning ? (
-                              <>
-                                <button
-                                  onClick={() => onStopService(svc.id)}
-                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-600 hover:bg-rose-500/20 font-medium transition cursor-pointer"
-                                >
-                                  <Square className="w-3 h-3 fill-current" />
-                                  停止
-                                </button>
-                                <button
-                                  onClick={() => onRestartService(svc.id)}
-                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] transition cursor-pointer"
-                                  title="重启服务"
-                                >
-                                  <RotateCw className="w-3 h-3" />
-                                </button>
-                              </>
-                            ) : (
-                              <button
-                                onClick={() => onStartService(svc.id)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/12 text-emerald-600 hover:bg-emerald-500/20 font-medium transition cursor-pointer"
-                              >
-                                <Play className="w-3 h-3 fill-current" />
-                                启动
-                              </button>
-                            )}
-                            <button
-                              onClick={() => openLogs(svc.id)}
-                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] transition cursor-pointer"
-                            >
-                              <FileText className="w-3 h-3" />
-                              日志
-                            </button>
-                          </div>
-
-                          <div className="flex items-center gap-1 text-[var(--text-muted)]">
-                            {isRunning && rt?.started_at && (
-                              <span className="font-mono text-[10.5px] mr-1">
-                                {formatUptime(rt.started_at)}
-                              </span>
-                            )}
-                            <button
-                              onClick={() => openEditModal(svc)}
-                              title="编辑服务"
-                              className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-[var(--text-primary)] transition cursor-pointer"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => onDeleteService(svc.id)}
-                              title="删除服务"
-                              className="opacity-0 group-hover:opacity-100 p-1 rounded hover:text-rose-600 transition cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-                      </SpotlightCard>
-                      </div>
-                    );
-                  })}
+                <div className="font-mono text-[11.5px] text-[var(--text-secondary)] truncate">
+                  {activeCardOverlay.command}
                 </div>
               </div>
-            );
-          })}
-        </div>
-      )}
-
-      {/* Floating Drag Ghost Badge */}
-      {dragState && (
-        <div
-          style={{ left: dragState.x + 14, top: dragState.y + 12 }}
-          className="fixed z-50 pointer-events-none px-3 py-1.5 rounded-xl bg-[var(--primary-bg)] text-[var(--primary-fg)] text-[12px] font-medium shadow-xl flex items-center gap-1.5"
-        >
-          <GripVertical className="w-3.5 h-3.5 opacity-80" />
-          正在移动：{dragState.label}
-        </div>
+            ) : activeGroupOverlay ? (
+              <div className="rounded-2xl bg-white dark:bg-[#1a1f2b] border border-[var(--accent)]/50 shadow-2xl px-4 py-3 flex items-center justify-between scale-[1.01]">
+                <div className="flex items-center gap-2 text-[13.5px] font-semibold">
+                  <GripVertical className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <span>{activeGroupOverlay[0]}</span>
+                  <span className="font-mono text-[11px] px-2 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--text-secondary)]">
+                    {activeGroupOverlay[1].length} 个服务
+                  </span>
+                </div>
+                <span className="text-[11px] text-[var(--text-muted)]">松手放置小组</span>
+              </div>
+            ) : null}
+          </DragOverlay>
+        </DndContext>
       )}
 
       {/* Opaque Slide-Over Real-time Process Log Drawer */}

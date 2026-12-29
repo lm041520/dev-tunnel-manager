@@ -15,6 +15,7 @@ import {
   MoonStar,
 } from "lucide-react";
 import type {
+  ContainerInfo,
   ForwardMode,
   ServerMetrics,
   ServerProfile,
@@ -32,6 +33,7 @@ interface OverviewViewProps {
   profile?: ServerProfile;
   metrics?: ServerMetrics;
   tunnels: TunnelRuntimeStatus[];
+  containers: ContainerInfo[];
   onStartTunnel: (profileId: string, tunnelId: string) => void;
   onStopTunnel: (profileId: string, tunnelId: string) => void;
   onStopAll: (pauseContainers: boolean) => void;
@@ -65,6 +67,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   profile,
   metrics,
   tunnels,
+  containers,
   onStartTunnel,
   onStopTunnel,
   onStopAll,
@@ -397,10 +400,21 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               const isOn =
                 st === "connected" || st === "connecting" || st === "reconnecting";
 
-              let footerText = rule.auto_wake_container
-                ? "空闲 · 自动唤醒容器已开启"
-                : "空闲 · 点击右侧开关启动";
-              let footerColor = "text-[var(--text-muted)]";
+              const linkedRunning = Boolean(
+                rule.linked_container &&
+                  containers.some(
+                    (c) => c.name === rule.linked_container && c.state === "running"
+                  )
+              );
+
+              let footerText = linkedRunning
+                ? "● 云端容器运行中 · 点击右侧开启隧道"
+                : rule.auto_wake_container
+                  ? "空闲 · 自动唤醒容器已开启"
+                  : "空闲 · 点击右侧开关启动";
+              let footerColor = linkedRunning
+                ? "text-sky-600 dark:text-sky-400"
+                : "text-[var(--text-muted)]";
 
               if (st === "connected" && rt) {
                 const health =
