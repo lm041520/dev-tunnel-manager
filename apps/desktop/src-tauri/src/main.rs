@@ -276,6 +276,13 @@ fn main() {
         .setup(|app| {
             let bridge = IpcBridge::spawn(app.handle().clone());
             app.manage(bridge);
+            // Explicitly set the runtime window/taskbar icon from our 128x128 RGBA PNG
+            // so Windows taskbar immediately displays the crisp full-color icon (bypassing icon cache).
+            if let Some(win) = app.get_webview_window("main") {
+                if let Ok(img) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
+                    let _ = win.set_icon(img);
+                }
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
