@@ -63,6 +63,7 @@ export interface TunnelPreset {
   name: string;
   description: string;
   tunnel_ids: string[];
+  remote_container_groups?: string[];
   local_service_groups?: string[];
 }
 

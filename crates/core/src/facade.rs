@@ -633,7 +633,7 @@ impl CoreFacade {
                     self.runner.stop_all(&self.events_tx).await;
                 }
                 if pause_containers {
-                    let (profile, all_profiles) = {
+                    let (profile, all_profiles, alerts) = {
                         let cfg = self.config.read().await;
                         let Some(p) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
                         else {
@@ -641,15 +641,27 @@ impl CoreFacade {
                                 message: format!("Profile not found: {profile_id}"),
                             };
                         };
-                        (p, cfg.profiles.clone())
+                        (p, cfg.profiles.clone(), cfg.alerts.clone())
                     };
-                    let mut seen = std::collections::HashSet::new();
-                    let containers: Vec<String> = profile
-                        .tunnels
-                        .iter()
-                        .filter_map(|t| t.linked_container.clone())
-                        .filter(|c| !c.trim().is_empty() && seen.insert(c.clone()))
+                    let running_now: Vec<String> = self
+                        .monitor
+                        .snapshot_containers()
+                        .await
+                        .into_iter()
+                        .filter(|c| c.state == "running")
+                        .map(|c| c.name)
                         .collect();
+                    let containers: Vec<String> = if !running_now.is_empty() {
+                        running_now
+                    } else {
+                        let mut seen = std::collections::HashSet::new();
+                        profile
+                            .tunnels
+                            .iter()
+                            .filter_map(|t| t.linked_container.clone())
+                            .filter(|c| !c.trim().is_empty() && seen.insert(c.clone()))
+                            .collect()
+                    };
 
                     let mut stopped_count = 0usize;
                     let mut errors = Vec::new();
@@ -669,6 +681,20 @@ impl CoreFacade {
                             Ok(_) => stopped_count += 1,
                             Err(e) => errors.push(format!("{cname}: {e:#}")),
                         }
+                    }
+                    if stopped_count > 0 {
+                        let _ = self
+                            .monitor
+                            .collect_containers(
+                                &profile,
+                                &all_profiles,
+                                &self.ssh_pool,
+                                &self.secrets,
+                                false,
+                                &alerts,
+                                &self.events_tx,
+                            )
+                            .await;
                     }
                     self.push_diagnostic(
                         if errors.is_empty() {
@@ -711,7 +737,6 @@ impl CoreFacade {
                 let res = {
                     #[cfg(windows)]
                     {
-                        use std::os::windows::process::CommandExt;
                         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                         let mut cmd = tokio::process::Command::new("taskkill");
                         cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
@@ -755,9 +780,9 @@ impl CoreFacade {
                 profile_id,
                 preset_id,
             } => {
-                let (tunnel_ids, linked_local_services) = {
+                let (profile, all_profiles, alerts, tunnel_ids, remote_groups, linked_local_services) = {
                     let cfg = self.config.read().await;
-                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id) else {
+                    let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned() else {
                         return IpcResponse::Error {
                             message: format!("Profile not found: {profile_id}"),
                         };
@@ -788,31 +813,157 @@ impl CoreFacade {
                             .cloned()
                             .collect()
                     };
-                    (preset.tunnel_ids.clone(), svcs)
+                    let tunnel_ids = preset.tunnel_ids.clone();
+                    let remote_groups = preset.remote_container_groups.clone();
+                    (
+                        profile,
+                        cfg.profiles.clone(),
+                        cfg.alerts.clone(),
+                        tunnel_ids,
+                        remote_groups,
+                        svcs,
+                    )
                 };
 
                 let mut failed = Vec::new();
-                for tid in tunnel_ids {
-                    match self
-                        .handle_request_boxed(IpcRequest::StartTunnel {
-                            profile_id: profile_id.clone(),
-                            tunnel_id: tid.clone(),
-                        })
-                        .await
-                    {
-                        IpcResponse::Ok => {}
-                        IpcResponse::PortConflict(c) => {
-                            failed.push(format!(
-                                "{tid}: 端口 {} 被 {} (PID {}) 占用",
-                                c.port, c.process_name, c.pid
-                            ));
+                let has_explicit_remote_groups = !remote_groups.is_empty();
+
+                // 1. Wake explicitly selected remote Docker container groups first
+                if has_explicit_remote_groups {
+                    let target_groups: std::collections::HashSet<&str> =
+                        remote_groups.iter().map(|s| s.as_str()).collect();
+                    let all_overrides = self
+                        .store
+                        .list_container_group_overrides()
+                        .unwrap_or_default();
+                    let overrides = all_overrides.get(&profile_id);
+
+                    let mut current_containers = self.monitor.snapshot_containers().await;
+                    if current_containers.is_empty() {
+                        if let Ok(list) = self
+                            .monitor
+                            .collect_containers(
+                                &profile,
+                                &all_profiles,
+                                &self.ssh_pool,
+                                &self.secrets,
+                                false,
+                                &alerts,
+                                &self.events_tx,
+                            )
+                            .await
+                        {
+                            current_containers = list;
                         }
-                        IpcResponse::Error { message } => {
-                            failed.push(format!("{tid}: {message}"));
+                    }
+
+                    let mut started_any = false;
+                    for c in current_containers {
+                        let grp = overrides
+                            .and_then(|m| m.get(&c.name))
+                            .map(|s| s.as_str())
+                            .or_else(|| {
+                                c.project
+                                    .as_deref()
+                                    .map(str::trim)
+                                    .filter(|s| !s.is_empty())
+                            })
+                            .unwrap_or("独立容器");
+                        if target_groups.contains(grp) && c.state != "running" {
+                            match self
+                                .monitor
+                                .docker_action(
+                                    &profile,
+                                    &all_profiles,
+                                    &self.ssh_pool,
+                                    &self.secrets,
+                                    &c.name,
+                                    dtm_common::ipc::DockerOp::Start,
+                                )
+                                .await
+                            {
+                                Ok(_) => started_any = true,
+                                Err(err) => failed.push(format!("容器 {}: {err:#}", c.name)),
+                            }
                         }
-                        _ => {}
+                    }
+                    if started_any {
+                        let _ = self
+                            .monitor
+                            .collect_containers(
+                                &profile,
+                                &all_profiles,
+                                &self.ssh_pool,
+                                &self.secrets,
+                                false,
+                                &alerts,
+                                &self.events_tx,
+                            )
+                            .await;
                     }
                 }
+
+                // 2. Start selected SSH tunnels. When remote_container_groups is explicitly set,
+                // bypass per-tunnel auto_wake_container so we never wake a conflicting project's container.
+                for tid in tunnel_ids {
+                    if has_explicit_remote_groups {
+                        let Some(rule) = profile.tunnels.iter().find(|t| t.id == tid).cloned() else {
+                            failed.push(format!("{tid}: 隧道规则不存在"));
+                            continue;
+                        };
+                        if matches!(
+                            rule.mode,
+                            dtm_common::config::ForwardMode::Local
+                                | dtm_common::config::ForwardMode::DynamicSocks5
+                        ) {
+                            if let Some(conflict) =
+                                self.tunnels.check_port_conflict(rule.local_port)
+                            {
+                                failed.push(format!(
+                                    "{tid}: 端口 {} 被 {} (PID {}) 占用",
+                                    conflict.port, conflict.process_name, conflict.pid
+                                ));
+                                continue;
+                            }
+                        }
+                        if let Err(err) = self
+                            .tunnels
+                            .start_tunnel(
+                                profile.clone(),
+                                all_profiles.clone(),
+                                rule,
+                                self.ssh_pool.clone(),
+                                self.secrets.clone(),
+                                self.events_tx.clone(),
+                            )
+                            .await
+                        {
+                            failed.push(format!("{tid}: {err:#}"));
+                        }
+                    } else {
+                        match self
+                            .handle_request_boxed(IpcRequest::StartTunnel {
+                                profile_id: profile_id.clone(),
+                                tunnel_id: tid.clone(),
+                            })
+                            .await
+                        {
+                            IpcResponse::Ok => {}
+                            IpcResponse::PortConflict(c) => {
+                                failed.push(format!(
+                                    "{tid}: 端口 {} 被 {} (PID {}) 占用",
+                                    c.port, c.process_name, c.pid
+                                ));
+                            }
+                            IpcResponse::Error { message } => {
+                                failed.push(format!("{tid}: {message}"));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+
+                // 3. Start selected local service groups
                 for svc in linked_local_services {
                     if let Err(err) = self.runner.start_service(&svc, &self.events_tx).await {
                         failed.push(format!("本地服务 {}: {err:#}", svc.name));

@@ -35,6 +35,7 @@ interface OverviewViewProps {
   metrics?: ServerMetrics;
   tunnels: TunnelRuntimeStatus[];
   containers: ContainerInfo[];
+  remoteContainerGroups: string[];
   localServiceGroups: string[];
   onStartTunnel: (profileId: string, tunnelId: string) => void;
   onStopTunnel: (profileId: string, tunnelId: string) => void;
@@ -70,6 +71,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   metrics,
   tunnels,
   containers,
+  remoteContainerGroups,
   localServiceGroups,
   onStartTunnel,
   onStopTunnel,
@@ -99,21 +101,32 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [presetName, setPresetName] = useState("");
   const [presetDesc, setPresetDesc] = useState("");
   const [presetTunnelIds, setPresetTunnelIds] = useState<string[]>([]);
+  const [presetRemoteGroups, setPresetRemoteGroups] = useState<string[]>([]);
   const [presetLocalGroups, setPresetLocalGroups] = useState<string[]>([]);
 
   const submitPreset = () => {
-    if (!profile || !presetName.trim() || presetTunnelIds.length === 0) return;
+    if (
+      !profile ||
+      !presetName.trim() ||
+      (presetTunnelIds.length === 0 &&
+        presetRemoteGroups.length === 0 &&
+        presetLocalGroups.length === 0)
+    ) {
+      return;
+    }
     onUpsertPreset(profile.id, {
       id: `preset-${Date.now()}`,
       name: presetName.trim(),
       description: presetDesc.trim(),
       tunnel_ids: presetTunnelIds,
+      remote_container_groups: presetRemoteGroups,
       local_service_groups: presetLocalGroups,
     });
     setPresetModalOpen(false);
     setPresetName("");
     setPresetDesc("");
     setPresetTunnelIds([]);
+    setPresetRemoteGroups([]);
     setPresetLocalGroups([]);
   };
 
@@ -385,10 +398,18 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   <Play className="w-3 h-3 text-emerald-500 fill-emerald-500" />
                   <span>{pr.name}</span>
                   <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                    ({pr.tunnel_ids.length}
-                    {(pr.local_service_groups?.length ?? 0) > 0
-                      ? `+${pr.local_service_groups!.length}`
-                      : ""}
+                    (
+                    {[
+                      pr.remote_container_groups?.length
+                        ? `${pr.remote_container_groups.length}C`
+                        : null,
+                      pr.tunnel_ids.length ? `${pr.tunnel_ids.length}T` : null,
+                      pr.local_service_groups?.length
+                        ? `${pr.local_service_groups.length}L`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join("·") || "0"}
                     )
                   </span>
                 </button>
@@ -404,6 +425,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <button
               onClick={() => {
                 setPresetTunnelIds(profile.tunnels.map((t) => t.id));
+                setPresetRemoteGroups([]);
                 setPresetLocalGroups([]);
                 setPresetModalOpen(true);
               }}
@@ -681,30 +703,73 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       <Modal
         open={presetModalOpen}
         onClose={() => setPresetModalOpen(false)}
-        title="新建一键开工场景"
-        subtitle="勾选该场景需要同时拉起的隧道规则（自动按规则唤醒对应云端容器）"
+        title={t("新建一键开工场景", "New Startup Preset")}
+        subtitle={t(
+          "自由组合云端容器组、SSH 隧道与本地服务组（多项目 / 多库互不干扰）",
+          "Combine remote container groups, SSH tunnels, and local service groups"
+        )}
       >
         <div className="space-y-3.5 text-[12.5px]">
           <div>
-            <label className="block text-[var(--text-secondary)] mb-1">场景名称</label>
+            <label className="block text-[var(--text-secondary)] mb-1">
+              {t("场景名称", "Preset Name")}
+            </label>
             <input
               value={presetName}
               onChange={(e) => setPresetName(e.target.value)}
-              placeholder="例如：轻量开发（不含 ES） / 全量联调"
+              placeholder={t("例如：库1开发 / 库2开发 / Comet 全量", "e.g., Project A / Dataset 2")}
               className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
             />
           </div>
           <div>
-            <label className="block text-[var(--text-secondary)] mb-1">备注说明（可选）</label>
+            <label className="block text-[var(--text-secondary)] mb-1">
+              {t("备注说明（可选）", "Description (optional)")}
+            </label>
             <input
               value={presetDesc}
               onChange={(e) => setPresetDesc(e.target.value)}
-              placeholder="例如：只启动 PG + Neo4j + Redis，节省内存"
+              placeholder={t("例如：唤醒指定容器组 + 开启核心隧道", "e.g., Wake target container group + core tunnels")}
               className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none"
             />
           </div>
+          {remoteContainerGroups.length > 0 && (
+            <div className="space-y-1.5">
+              <label className="block text-[var(--text-secondary)]">
+                {t(
+                  "联动唤醒的云端容器组（可选，勾选后将跳过隧道默认绑定容器防撞端口）",
+                  "Wake Remote Container Groups (optional; overrides per-tunnel auto-wake)"
+                )}
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {remoteContainerGroups.map((grp) => {
+                  const checked = presetRemoteGroups.includes(grp);
+                  return (
+                    <button
+                      key={grp}
+                      type="button"
+                      onClick={() =>
+                        setPresetRemoteGroups((prev) =>
+                          checked ? prev.filter((g) => g !== grp) : [...prev, grp]
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-full text-[11.5px] border transition cursor-pointer ${
+                        checked
+                          ? "bg-[var(--accent)]/12 border-[var(--accent)]/40 text-[var(--accent)] font-medium"
+                          : "nordic-subtle border-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+                      }`}
+                    >
+                      {checked ? "✓ " : "+ "}
+                      {grp}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <div className="space-y-1.5">
-            <label className="block text-[var(--text-secondary)]">包含的隧道规则</label>
+            <label className="block text-[var(--text-secondary)]">
+              {t("包含的隧道规则（可选）", "SSH Tunnel Rules (optional)")}
+            </label>
             <div className="space-y-1.5 max-h-[200px] overflow-y-auto">
               {(profile?.tunnels ?? []).map((rule) => {
                 const checked = presetTunnelIds.includes(rule.id);
@@ -779,11 +844,16 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               取消
             </button>
             <button
-              disabled={!presetName.trim() || presetTunnelIds.length === 0}
+              disabled={
+                !presetName.trim() ||
+                (presetTunnelIds.length === 0 &&
+                  presetRemoteGroups.length === 0 &&
+                  presetLocalGroups.length === 0)
+              }
               onClick={submitPreset}
               className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium disabled:opacity-50 cursor-pointer"
             >
-              保存场景
+              {t("保存场景", "Save Preset")}
             </button>
           </div>
         </div>

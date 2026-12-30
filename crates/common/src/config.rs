@@ -62,6 +62,9 @@ pub struct TunnelPreset {
     pub description: String,
     #[serde(default)]
     pub tunnel_ids: Vec<String>,
+    /// Optional remote Docker container groups to wake automatically (bypasses per-tunnel linked_container).
+    #[serde(default)]
+    pub remote_container_groups: Vec<String>,
     /// Optional local service group names to start automatically alongside this tunnel preset.
     #[serde(default)]
     pub local_service_groups: Vec<String>,

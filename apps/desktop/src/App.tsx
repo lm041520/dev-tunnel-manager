@@ -370,6 +370,24 @@ export const App: React.FC = () => {
     return Array.from(set);
   }, [snapshot.config.local_services]);
 
+  const remoteContainerGroups = useMemo(() => {
+    const set = new Set<string>();
+    const pid = activeProfile?.id;
+    const custom = pid ? snapshot.custom_container_groups[pid] ?? [] : [];
+    const overrides = pid ? snapshot.container_group_overrides[pid] ?? {} : {};
+    for (const g of custom) set.add(g);
+    for (const c of snapshot.containers) {
+      const grp = overrides[c.name] || c.project?.trim() || "独立容器";
+      set.add(grp);
+    }
+    return Array.from(set);
+  }, [
+    activeProfile?.id,
+    snapshot.containers,
+    snapshot.custom_container_groups,
+    snapshot.container_group_overrides,
+  ]);
+
   const callAction = async (req: Record<string, unknown>, successMsg?: string): Promise<any> => {
     try {
       const resp = await ipcCall(req);
@@ -742,6 +760,7 @@ export const App: React.FC = () => {
               metrics={activeMetrics}
               tunnels={snapshot.tunnels}
               containers={snapshot.containers}
+              remoteContainerGroups={remoteContainerGroups}
               localServiceGroups={localServiceGroups}
               onStartTunnel={(pid, tid) =>
                 callAction({ type: "start_tunnel", profile_id: pid, tunnel_id: tid })
