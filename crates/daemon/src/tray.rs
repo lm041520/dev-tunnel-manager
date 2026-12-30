@@ -135,17 +135,22 @@ pub fn spawn_gui_process() {
         *guard = Some(Instant::now());
     }
 
-    let gui_name = if cfg!(windows) {
-        "dtm-gui.exe"
+    let candidates: &[&str] = if cfg!(windows) {
+        &["DevTunnelManager.exe", "dtm-gui.exe"]
     } else {
-        "dtm-gui"
+        &["DevTunnelManager", "dtm-gui"]
     };
 
     let gui_path = std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|dir| dir.join(gui_name)))
-        .filter(|p| p.exists())
-        .unwrap_or_else(|| gui_name.into());
+        .and_then(|p| {
+            let dir = p.parent()?;
+            candidates
+                .iter()
+                .map(|name| dir.join(name))
+                .find(|cand| cand.exists())
+        })
+        .unwrap_or_else(|| candidates[0].into());
 
     match Command::new(&gui_path).spawn() {
         Ok(_) => info!(path = %gui_path.display(), "Launched dtm-gui"),

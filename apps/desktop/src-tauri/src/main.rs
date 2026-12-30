@@ -92,9 +92,12 @@ async fn run_ipc_loop(
     connected: Arc<AtomicBool>,
     daemon_version: Arc<Mutex<Option<String>>>,
 ) {
+    let mut daemon_spawn_attempted = false;
+
     loop {
         match connect_and_handshake().await {
             Ok((stream, version)) => {
+                daemon_spawn_attempted = false;
                 info!(daemon_version = %version, "Connected to dtm-daemon IPC");
                 connected.store(true, Ordering::SeqCst);
                 *daemon_version.lock().await = Some(version.clone());
@@ -176,6 +179,14 @@ async fn run_ipc_loop(
                 );
             }
             Err(err) => {
+                if !daemon_spawn_attempted {
+                    daemon_spawn_attempted = true;
+                    if try_spawn_sibling_daemon() {
+                        info!("Auto-launched sibling dtm-daemon in background");
+                        tokio::time::sleep(Duration::from_millis(650)).await;
+                        continue;
+                    }
+                }
                 warn!(error = %err, "Failed to connect to dtm-daemon; retrying");
                 connected.store(false, Ordering::SeqCst);
                 // Fail any immediately queued requests so UI doesn't hang
@@ -195,6 +206,37 @@ async fn run_ipc_loop(
 
         tokio::time::sleep(Duration::from_millis(1500)).await;
     }
+}
+
+/// Automatically launches the sibling `dtm-daemon` binary silently in the background
+/// so double-clicking `DevTunnelManager.exe` / `dtm-gui.exe` works standalone.
+fn try_spawn_sibling_daemon() -> bool {
+    let exe_name = if cfg!(windows) {
+        "dtm-daemon.exe"
+    } else {
+        "dtm-daemon"
+    };
+    let Ok(cur_exe) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(exe_dir) = cur_exe.parent() else {
+        return false;
+    };
+    let daemon_path = exe_dir.join(exe_name);
+    if !daemon_path.exists() {
+        return false;
+    }
+
+    let mut cmd = std::process::Command::new(&daemon_path);
+    cmd.current_dir(exe_dir);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        cmd.creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS);
+    }
+    cmd.spawn().is_ok()
 }
 
 async fn connect_and_handshake(

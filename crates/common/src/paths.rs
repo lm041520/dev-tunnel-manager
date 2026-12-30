@@ -54,15 +54,18 @@ impl AppPaths {
                 if beside_exe.is_dir() {
                     return Some(beside_exe);
                 }
-                // Check workspace root when running from `target/release/` or `target/debug/`
-                if let Some(target_dir) = exe_dir.parent() {
-                    if target_dir.file_name().and_then(|s| s.to_str()) == Some("target") {
-                        if let Some(repo_root) = target_dir.parent() {
-                            let repo_data = repo_root.join("data");
-                            if repo_data.is_dir() {
-                                return Some(repo_data);
-                            }
-                        }
+                // Check workspace root when running from `target/{debug,release}`
+                // or `apps/desktop/src-tauri/target/{debug,release}`.
+                let mut cur = exe_dir;
+                for _ in 0..5 {
+                    let candidate = cur.join("data");
+                    if candidate.is_dir() && (candidate.join("config.toml").exists() || candidate.join("ipc.token").exists()) {
+                        return Some(candidate);
+                    }
+                    if let Some(parent) = cur.parent() {
+                        cur = parent;
+                    } else {
+                        break;
                     }
                 }
             }
