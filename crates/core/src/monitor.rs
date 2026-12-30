@@ -232,10 +232,24 @@ impl MonitorService {
             .entry(profile.id.clone())
             .or_insert_with(|| ProfileMonitorState::new(profile.id.clone(), 120));
 
-        // Emit OOM alert with per-container cooldown if any container was OOMKilled.
-        let cooldown = Duration::from_secs(alerts.cooldown_secs);
-        for c in &containers {
-            if c.oom_killed {
+        // Only emit OOM alert on a *new* OOMKill transition (never spam for stale already-stopped containers).
+        let is_initial_poll = st.latest_containers.is_empty();
+        if !is_initial_poll {
+            let cooldown = Duration::from_secs(alerts.cooldown_secs);
+            for c in &containers {
+                if !c.oom_killed {
+                    st.last_oom_alert.remove(&c.name);
+                    continue;
+                }
+                let was_already_oom = st
+                    .latest_containers
+                    .iter()
+                    .find(|prev| prev.name == c.name)
+                    .map(|prev| prev.oom_killed && prev.state != "running")
+                    .unwrap_or(false);
+                if was_already_oom {
+                    continue;
+                }
                 let should_alert = st
                     .last_oom_alert
                     .get(&c.name)

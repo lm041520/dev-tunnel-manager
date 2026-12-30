@@ -426,7 +426,19 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
   const [logServiceId, setLogServiceId] = useState<string | null>(null);
   const [logFilter, setLogFilter] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
+  const [logCtxMenu, setLogCtxMenu] = useState<{ x: number; y: number; selected: string } | null>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!logCtxMenu) return;
+    const close = () => setLogCtxMenu(null);
+    window.addEventListener("click", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [logCtxMenu]);
 
   // Live draft state during dragging so cards/groups physically displace smoothly at 60fps
   const [draftServices, setDraftServices] = useState<LocalServiceConfig[] | null>(null);
@@ -836,7 +848,16 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                 </label>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-3 font-mono text-[11.5px] leading-[1.65] select-text bg-[#f8fafc] dark:bg-[#0e1117]">
+              <div
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  const sel = window.getSelection()?.toString().trim() ?? "";
+                  const x = Math.min(e.clientX, window.innerWidth - 210);
+                  const y = Math.min(e.clientY, window.innerHeight - 110);
+                  setLogCtxMenu({ x, y, selected: sel });
+                }}
+                className="flex-1 overflow-y-auto p-3 font-mono text-[11.5px] leading-[1.65] select-text bg-[#f8fafc] dark:bg-[#0e1117]"
+              >
                 {activeLines.length === 0 ? (
                   <div className="py-12 text-center text-[var(--text-muted)] font-sans text-[12.5px]">
                     {t("暂无输出日志（启动服务后 stdout / stderr 会实时流式显示）", "No logs yet")}
@@ -862,6 +883,52 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                 )}
                 <div ref={logEndRef} />
               </div>
+
+              {logCtxMenu && (
+                <div
+                  style={{ left: logCtxMenu.x, top: logCtxMenu.y }}
+                  onClick={(e) => e.stopPropagation()}
+                  className="fixed z-[70] w-48 rounded-xl bg-white dark:bg-[#1a1f2b] border border-[var(--border-strong)] shadow-2xl p-1 text-[12px]"
+                >
+                  <button
+                    onClick={() => {
+                      const excerpt = logCtxMenu.selected
+                        ? logCtxMenu.selected
+                        : activeLines
+                            .slice(-40)
+                            .map((r) => stripAnsi(r))
+                            .join("\n");
+                      const trimmed = excerpt.slice(0, 3500);
+                      const prompt = trimmed
+                        ? `请帮我分析本地服务 @${activeLogService.name} 的以下日志报错原因，并给出修复建议：\n\`\`\`\n${trimmed}\n\`\`\``
+                        : `请检查本地服务 @${activeLogService.name} 的运行状态与日志。`;
+                      setLogCtxMenu(null);
+                      setLogServiceId(null);
+                      onAskAgent(prompt);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[var(--accent)] font-medium hover:bg-[var(--accent)]/10 transition cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {logCtxMenu.selected
+                        ? t("问 Agent（选中日志）", "Ask Agent (Selection)")
+                        : t("问 Agent（最近日志）", "Ask Agent (Recent)")}
+                    </span>
+                  </button>
+                  {logCtxMenu.selected && (
+                    <button
+                      onClick={() => {
+                        navigator.clipboard.writeText(logCtxMenu.selected);
+                        setLogCtxMenu(null);
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
+                    >
+                      <FileText className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                      <span>{t("复制选中文本", "Copy Selection")}</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </motion.div>
           </>
         )}

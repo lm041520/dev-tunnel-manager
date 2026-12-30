@@ -12,8 +12,11 @@ import {
   Play,
   Layers,
   ChevronDown,
+  ChevronRight,
   MoonStar,
   Pencil,
+  FolderGit2,
+  Box,
 } from "lucide-react";
 import type {
   ContainerInfo,
@@ -98,6 +101,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [localPort, setLocalPort] = useState("5432");
   const [remotePort, setRemotePort] = useState("5432");
   const [selectedContainerGroup, setSelectedContainerGroup] = useState("");
+  const [containerTreeOpen, setContainerTreeOpen] = useState(false);
   const [linkedContainer, setLinkedContainer] = useState("");
   const [autoWake, setAutoWake] = useState(true);
 
@@ -125,6 +129,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     setLocalPort("5432");
     setRemotePort("5432");
     setSelectedContainerGroup("");
+    setContainerTreeOpen(false);
     setLinkedContainer("");
     setAutoWake(true);
     setRuleModalOpen(true);
@@ -148,6 +153,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     } else {
       setSelectedContainerGroup("");
     }
+    setContainerTreeOpen(false);
     setAutoWake(rule.auto_wake_container);
     setRuleModalOpen(true);
   };
@@ -713,48 +719,129 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             </div>
           </div>
 
-          {/* Two-level Cascading Container Picker (Group -> Container) */}
-          <div className="space-y-1.5">
+          {/* Single Unified Tree Dropdown (Group -> Containers) */}
+          <div className="space-y-1.5 relative">
             <label className="block text-[var(--text-secondary)]">
-              {t("关联远端容器（可选，一级选小组 → 二级选容器）", "Linked Remote Container (optional: Group → Container)")}
+              {t("关联远端容器（可选，树形选择小组 → 容器）", "Linked Remote Container (optional tree picker)")}
             </label>
             {containerGroupNames.length > 0 ? (
-              <div className="grid grid-cols-2 gap-2.5">
-                <select
-                  value={selectedContainerGroup}
-                  onChange={(e) => {
-                    const nextGrp = e.target.value;
-                    setSelectedContainerGroup(nextGrp);
-                    if (!nextGrp) {
-                      setLinkedContainer("");
-                    } else {
-                      const list = groupedContainers.get(nextGrp) ?? [];
-                      setLinkedContainer(list[0]?.name ?? "");
-                    }
-                  }}
-                  className="w-full px-2.5 py-2 rounded-lg nordic-subtle outline-none cursor-pointer"
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setContainerTreeOpen((v) => !v)}
+                  className="w-full px-3 py-2 rounded-lg nordic-subtle flex items-center justify-between gap-2 text-left cursor-pointer hover:bg-[var(--hover)] transition"
                 >
-                  <option value="">{t("不绑定容器", "None (unbound)")}</option>
-                  {containerGroupNames.map((g) => (
-                    <option key={g} value={g}>
-                      {g} ({groupedContainers.get(g)?.length ?? 0})
-                    </option>
-                  ))}
-                </select>
-                <select
-                  disabled={!selectedContainerGroup}
-                  value={linkedContainer}
-                  onChange={(e) => setLinkedContainer(e.target.value)}
-                  className="w-full px-2.5 py-2 rounded-lg nordic-subtle font-mono outline-none disabled:opacity-50 cursor-pointer"
-                >
-                  <option value="">{t("选择具体容器...", "Select container...")}</option>
-                  {(groupedContainers.get(selectedContainerGroup) ?? []).map((c) => (
-                    <option key={c.id} value={c.name}>
-                      {c.state === "running" ? "● " : "○ "}
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  <span className="flex items-center gap-2 min-w-0 truncate">
+                    {linkedContainer ? (
+                      <>
+                        <Box className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                        <span className="text-[var(--text-muted)] text-[11.5px] shrink-0">
+                          {selectedContainerGroup ? `${selectedContainerGroup} /` : ""}
+                        </span>
+                        <span className="font-mono font-medium truncate">
+                          {linkedContainer}
+                        </span>
+                      </>
+                    ) : (
+                      <span className="text-[var(--text-muted)]">
+                        {t("不绑定容器", "None (unbound)")}
+                      </span>
+                    )}
+                  </span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform ${
+                      containerTreeOpen ? "rotate-180" : ""
+                    }`}
+                  />
+                </button>
+
+                {containerTreeOpen && (
+                  <div className="mt-1.5 rounded-xl bg-white dark:bg-[#181c26] border border-[var(--border-strong)] shadow-xl p-1.5 max-h-[210px] overflow-y-auto space-y-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkedContainer("");
+                        setSelectedContainerGroup("");
+                        setContainerTreeOpen(false);
+                      }}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] transition cursor-pointer ${
+                        !linkedContainer
+                          ? "bg-[var(--accent)]/12 text-[var(--accent)] font-medium"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+                      }`}
+                    >
+                      {t("不绑定容器", "None (unbound)")}
+                    </button>
+
+                    {containerGroupNames.map((g) => {
+                      const list = groupedContainers.get(g) ?? [];
+                      const expanded = selectedContainerGroup === g;
+                      return (
+                        <div key={g} className="space-y-0.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setSelectedContainerGroup(expanded ? "" : g)
+                            }
+                            className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
+                          >
+                            <span className="flex items-center gap-1.5">
+                              {expanded ? (
+                                <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                              ) : (
+                                <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)]" />
+                              )}
+                              <FolderGit2 className="w-3.5 h-3.5 text-[var(--accent)]" />
+                              <span>{g}</span>
+                            </span>
+                            <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                              {list.length}
+                            </span>
+                          </button>
+                          {expanded && (
+                            <div className="pl-6 space-y-0.5 pb-1">
+                              {list.map((c) => {
+                                const isSel = linkedContainer === c.name;
+                                return (
+                                  <button
+                                    key={c.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setSelectedContainerGroup(g);
+                                      setLinkedContainer(c.name);
+                                      setContainerTreeOpen(false);
+                                    }}
+                                    className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg font-mono text-[11.5px] transition cursor-pointer ${
+                                      isSel
+                                        ? "bg-[var(--accent)]/12 text-[var(--accent)] font-semibold"
+                                        : "text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+                                    }`}
+                                  >
+                                    <span className="flex items-center gap-1.5 truncate">
+                                      <span
+                                        className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                          c.state === "running"
+                                            ? "bg-emerald-500"
+                                            : "bg-zinc-400"
+                                        }`}
+                                      />
+                                      <span className="truncate">{c.name}</span>
+                                    </span>
+                                    <span className="text-[10px] text-[var(--text-muted)] shrink-0 ml-2">
+                                      {c.state === "running"
+                                        ? t("运行中", "up")
+                                        : t("已停止", "off")}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ) : (
               <input

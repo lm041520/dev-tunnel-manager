@@ -44,7 +44,19 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   const [level, setLevel] = useState<LevelFilter>("all");
   const [wrap, setWrap] = useState(true);
   const [autoScroll, setAutoScroll] = useState(true);
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; selected: string } | null>(null);
   const endRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const close = () => setCtxMenu(null);
+    window.addEventListener("click", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [ctxMenu]);
 
   useEffect(() => {
     if (!open) return;
@@ -84,8 +96,11 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     return () => cancelAnimationFrame(raf);
   }, [open, containerName, logs, lines.length, autoScroll]);
 
-  const handleAskAgent = () => {
-    const selected = window.getSelection()?.toString().trim() ?? "";
+  const handleAskAgent = (overrideSelected?: string) => {
+    const selected =
+      overrideSelected !== undefined
+        ? overrideSelected
+        : (window.getSelection()?.toString().trim() ?? "");
     const excerpt = selected
       ? selected
       : (() => {
@@ -97,6 +112,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
     const prompt = trimmed
       ? `请帮我分析远端容器 @${containerName} 的以下日志报错原因，并给出排查或修复建议：\n\`\`\`\n${trimmed}\n\`\`\``
       : `请检查远端容器 @${containerName} 的最近日志和健康状态，看看有没有异常。`;
+    setCtxMenu(null);
     onClose();
     onAskAgent(prompt);
   };
@@ -135,7 +151,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
 
               <div className="flex items-center gap-1 shrink-0">
                 <button
-                  onClick={handleAskAgent}
+                  onClick={() => handleAskAgent()}
                   title={t("带选中日志（或最新报错）直接向 Agent 提问", "Send selected or recent logs to Ops Agent")}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-[var(--accent)]/12 text-[var(--accent)] hover:bg-[var(--accent)]/20 transition cursor-pointer mr-1"
                 >
@@ -246,8 +262,17 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               </div>
             </div>
 
-            {/* Log Stream Body */}
-            <div className="flex-1 min-h-0 overflow-auto p-3 font-mono text-[11.5px] leading-[1.65] select-text bg-[#f8fafc] dark:bg-[#0e1117]">
+            {/* Log Stream Body (supports right-click -> Ask Agent) */}
+            <div
+              onContextMenu={(e) => {
+                e.preventDefault();
+                const sel = window.getSelection()?.toString().trim() ?? "";
+                const x = Math.min(e.clientX, window.innerWidth - 210);
+                const y = Math.min(e.clientY, window.innerHeight - 110);
+                setCtxMenu({ x, y, selected: sel });
+              }}
+              className="flex-1 min-h-0 overflow-auto p-3 font-mono text-[11.5px] leading-[1.65] select-text bg-[#f8fafc] dark:bg-[#0e1117]"
+            >
               {lines.length === 0 ? (
                 <div className="py-12 text-center text-[var(--text-muted)] font-sans text-[12.5px]">
                   {t("没有匹配的日志行", "No matching log lines")}
@@ -275,6 +300,40 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               )}
               <div ref={endRef} />
             </div>
+
+            {/* Right-Click Context Menu */}
+            {ctxMenu && (
+              <div
+                style={{ left: ctxMenu.x, top: ctxMenu.y }}
+                onClick={(e) => e.stopPropagation()}
+                className="fixed z-[70] w-48 rounded-xl bg-white dark:bg-[#1a1f2b] border border-[var(--border-strong)] shadow-2xl p-1 text-[12px]"
+              >
+                <button
+                  onClick={() => handleAskAgent(ctxMenu.selected)}
+                  className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[var(--accent)] font-medium hover:bg-[var(--accent)]/10 transition cursor-pointer"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    {ctxMenu.selected
+                      ? t("问 Agent（选中日志）", "Ask Agent (Selection)")
+                      : t("问 Agent（最近日志）", "Ask Agent (Recent)")}
+                  </span>
+                </button>
+                {ctxMenu.selected && (
+                  <button
+                    onClick={() => {
+                      navigator.clipboard.writeText(ctxMenu.selected);
+                      onToast(t("已复制选中日志", "Copied selection"));
+                      setCtxMenu(null);
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5 shrink-0 text-[var(--text-muted)]" />
+                    <span>{t("复制选中文本", "Copy Selection")}</span>
+                  </button>
+                )}
+              </div>
+            )}
           </motion.aside>
         </>
       )}
