@@ -25,9 +25,9 @@
 | :---: | :---: |
 | ![本地服务托管](./docs/screenshots/local-services.png) | ![容器与磁盘](./docs/screenshots/docker.png) |
 
-| 内置轻量运维 Agent |
-| :---: |
-| ![运维 Agent](./docs/screenshots/agent.png) |
+| 轻量查库台（SQL / Cypher / Redis 高亮） | 内置轻量运维 Agent |
+| :---: | :---: |
+| ![轻量查库](./docs/screenshots/data-query.png) | ![运维 Agent](./docs/screenshots/agent.png) |
 
 ---
 

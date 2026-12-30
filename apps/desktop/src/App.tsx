@@ -42,6 +42,7 @@ import type {
   TunnelRule,
 } from "./types";
 import { getDaemonStatus, ipcCall, onDaemonEvent, onDaemonStatus } from "./lib/ipc";
+import { DEMO_QUERY_RESULT, DEMO_SNAPSHOT, getDemoInitialTab, isDemoMode } from "./lib/demoData";
 import { Modal } from "./components/Modal";
 import { LogDrawer } from "./components/LogDrawer";
 import { MemoryDrawer } from "./components/MemoryDrawer";
@@ -89,17 +90,32 @@ const EMPTY_SNAPSHOT: FullSnapshot = {
 };
 
 export const App: React.FC = () => {
-  const [connected, setConnected] = useState(false);
-  const [daemonVersion, setDaemonVersion] = useState<string | null>(null);
-  const [snapshot, setSnapshot] = useState<FullSnapshot>(EMPTY_SNAPSHOT);
-  const [activeTab, setActiveTab] = useState<TabId>("overview");
-  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
+  const [connected, setConnected] = useState(() => isDemoMode());
+  const [daemonVersion, setDaemonVersion] = useState<string | null>(() =>
+    isDemoMode() ? "0.1.0" : null
+  );
+  const [snapshot, setSnapshot] = useState<FullSnapshot>(() =>
+    isDemoMode() ? DEMO_SNAPSHOT : EMPTY_SNAPSHOT
+  );
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    if (isDemoMode()) {
+      const t = getDemoInitialTab();
+      const valid: TabId[] = ["overview", "local", "docker", "diagnostics", "data", "sync", "agent"];
+      if (t && valid.includes(t as TabId)) return t as TabId;
+    }
+    return "overview";
+  });
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(() =>
+    isDemoMode() ? DEMO_SNAPSHOT.config.profiles[0]?.id ?? null : null
+  );
   const [dark, setDark] = useState(false);
   const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
 
   // Sub-view state & modals
   const [dockerDisk, setDockerDisk] = useState<DockerDiskUsage | null>(null);
-  const [queryResult, setQueryResult] = useState<DbQueryResult | null>(null);
+  const [queryResult, setQueryResult] = useState<DbQueryResult | null>(() =>
+    isDemoMode() ? DEMO_QUERY_RESULT : null
+  );
   const [queryLoading, setQueryLoading] = useState(false);
   const [envReport, setEnvReport] = useState<EnvInspectionReport | null>(null);
   const [preflightModal, setPreflightModal] = useState<PreflightReport | null>(null);
@@ -344,7 +360,13 @@ export const App: React.FC = () => {
     }
   };
 
-  const win = getCurrentWindow();
+  const win = useMemo(() => {
+    try {
+      return getCurrentWindow();
+    } catch {
+      return null;
+    }
+  }, []);
   const activePrompt = snapshot.pending_prompts[0];
 
   const navItem = (
@@ -484,19 +506,19 @@ export const App: React.FC = () => {
         {/* Window controls */}
         <div className="flex items-center gap-0.5">
           <button
-            onClick={() => win.minimize()}
+            onClick={() => win?.minimize()}
             className="w-8 h-7 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
           >
             <Minus className="w-3.5 h-3.5" />
           </button>
           <button
-            onClick={() => win.toggleMaximize()}
+            onClick={() => win?.toggleMaximize()}
             className="w-8 h-7 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
           >
             <Square className="w-3 h-3" />
           </button>
           <button
-            onClick={() => win.close()}
+            onClick={() => win?.close()}
             className="w-8 h-7 rounded-lg flex items-center justify-center text-[var(--text-secondary)] hover:bg-rose-500 hover:text-white transition cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
