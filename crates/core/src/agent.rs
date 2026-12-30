@@ -42,6 +42,9 @@ pub fn classify_tool_level(tool_name: &str) -> Option<ToolLevel> {
         | "get_container_logs"
         | "list_local_services"
         | "get_local_service_logs"
+        | "list_cloud_checkpoints"
+        | "inspect_env"
+        | "test_ssh_connection"
         | "query_docker_disk_usage"
         | "run_preflight"
         | "run_readonly_db_query"
@@ -51,8 +54,20 @@ pub fn classify_tool_level(tool_name: &str) -> Option<ToolLevel> {
         | "stop_tunnel"
         | "docker_start_container"
         | "docker_restart_container"
+        | "create_cloud_checkpoint"
+        | "backup_cloud_to_local"
+        | "start_preset"
+        | "start_local_service"
+        | "stop_local_service"
+        | "restart_local_service"
         | "save_memory" => Some(ToolLevel::L2Reversible),
-        "docker_stop_container" | "prune_docker_safe" => Some(ToolLevel::L3HighImpact),
+        "docker_stop_container"
+        | "prune_docker_safe"
+        | "restore_cloud_checkpoint"
+        | "sync_databases"
+        | "switch_env_mode"
+        | "stop_all_shutdown"
+        | "kill_process_by_pid" => Some(ToolLevel::L3HighImpact),
         _ => None,
     }
 }
@@ -222,6 +237,175 @@ pub fn build_tool_schemas() -> Vec<Value> {
                     "profile_id": { "type": "string" }
                 },
                 "required": []
+            }),
+        ),
+        tool_def(
+            "list_cloud_checkpoints",
+            "List saved server-side cloud experiment checkpoints (PG / Neo4j) for a server profile (L1 read-only).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "profile_id": { "type": "string" }
+                },
+                "required": []
+            }),
+        ),
+        tool_def(
+            "create_cloud_checkpoint",
+            "Create a fast server-side cloud database checkpoint (PG and/or Neo4j) before an experiment (L2 reversible).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "profile_id": { "type": "string" },
+                    "name": { "type": "string", "description": "Short checkpoint name (e.g. 'before-exp-v2')" },
+                    "note": { "type": "string", "description": "Optional note describing what this checkpoint is for" },
+                    "include_postgres": { "type": "boolean", "description": "Include PostgreSQL dump (default true)" },
+                    "include_neo4j": { "type": "boolean", "description": "Include Neo4j dump (default false)" }
+                },
+                "required": ["name"]
+            }),
+        ),
+        tool_def(
+            "restore_cloud_checkpoint",
+            "Restore cloud PG/Neo4j back to a saved server-side checkpoint by checkpoint_id or name (L3 high-impact: overwrites current cloud DB; requires explicit user approval).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "profile_id": { "type": "string" },
+                    "checkpoint_id": { "type": "string", "description": "Checkpoint ID or name from list_cloud_checkpoints" }
+                },
+                "required": ["checkpoint_id"]
+            }),
+        ),
+        tool_def(
+            "backup_cloud_to_local",
+            "Run a read-only backup of remote PG/Neo4j into local rolling snapshots without overwriting local containers (L2 reversible).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "profile_id": { "type": "string" },
+                    "include_postgres": { "type": "boolean", "description": "Backup PostgreSQL (default true)" },
+                    "include_neo4j": { "type": "boolean", "description": "Backup Neo4j (default false)" }
+                },
+                "required": []
+            }),
+        ),
+        tool_def(
+            "sync_databases",
+            "Sync PostgreSQL / Neo4j / Redis between cloud and local Docker ('pull' = cloud->local, 'push' = local->cloud; L3 high-impact: requires explicit user approval).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "profile_id": { "type": "string" },
+                    "direction": { "type": "string", "enum": ["pull", "push"] },
+                    "include_postgres": { "type": "boolean" },
+                    "include_neo4j": { "type": "boolean" },
+                    "include_redis": { "type": "boolean" }
+                },
+                "required": ["direction"]
+            }),
+        ),
+        tool_def(
+            "start_preset",
+            "Launch a named startup scene preset (waking remote container groups, opening tunnels, and starting local service groups) (L2 reversible).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "profile_id": { "type": "string" },
+                    "preset_id": { "type": "string", "description": "Preset ID or display name" }
+                },
+                "required": ["preset_id"]
+            }),
+        ),
+        tool_def(
+            "start_local_service",
+            "Start a managed local dev service by ID or name (L2 reversible).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "service_id": { "type": "string", "description": "Local service ID or display name" }
+                },
+                "required": ["service_id"]
+            }),
+        ),
+        tool_def(
+            "stop_local_service",
+            "Stop a running local dev service by ID or name (L2 reversible).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "service_id": { "type": "string", "description": "Local service ID or display name" }
+                },
+                "required": ["service_id"]
+            }),
+        ),
+        tool_def(
+            "restart_local_service",
+            "Restart a local dev service by ID or name (L2 reversible).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "service_id": { "type": "string", "description": "Local service ID or display name" }
+                },
+                "required": ["service_id"]
+            }),
+        ),
+        tool_def(
+            "inspect_env",
+            "Inspect the local project's .env file alignment against current SSH tunnel ports (L1 read-only).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "profile_id": { "type": "string" }
+                },
+                "required": []
+            }),
+        ),
+        tool_def(
+            "switch_env_mode",
+            "Switch the local project's .env file between 'cloud' and 'local' override modes (L3 high-impact: rewrites .env; requires explicit user approval).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "profile_id": { "type": "string" },
+                    "to_cloud": { "type": "boolean", "description": "true = cloud mode, false = local Docker mode" }
+                },
+                "required": ["to_cloud"]
+            }),
+        ),
+        tool_def(
+            "test_ssh_connection",
+            "Test SSH connectivity and measure RTT latency to the cloud server (L1 read-only).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "profile_id": { "type": "string" }
+                },
+                "required": []
+            }),
+        ),
+        tool_def(
+            "stop_all_shutdown",
+            "Disconnect all tunnels and optionally stop local dev services and pause running remote cloud containers (L3 high-impact: requires explicit user approval).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "profile_id": { "type": "string" },
+                    "pause_containers": { "type": "boolean", "description": "Also stop running remote containers (default true)" },
+                    "stop_local_services": { "type": "boolean", "description": "Also stop local managed services (default true)" }
+                },
+                "required": []
+            }),
+        ),
+        tool_def(
+            "kill_process_by_pid",
+            "Force-terminate a local process by PID to resolve a port conflict (L3 high-impact: requires explicit user approval).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "pid": { "type": "integer", "description": "Local OS process ID to terminate" }
+                },
+                "required": ["pid"]
             }),
         ),
         tool_def(
@@ -719,26 +903,42 @@ impl OpsAgentService {
             .memory()
             .build_prompt_context(default_pid.as_deref());
 
-        let system_prompt = format!(
-            "You are the built-in DevTunnelManager Ops Agent. \
-            Active server profile_id: {}. \
-            Strict Rules: \
-            1. Keep answers concise and natural (2-4 lines leading directly with the answer/conclusion; NEVER prefix replies with labels like '摘要：' or '总结：'). Do NOT output long essays or dump raw logs unless asked. \
-            2. For casual greetings (e.g. '你好', 'hi'), reply briefly in 1-2 friendly sentences WITHOUT calling any tools. \
-            3. When diagnosing a real issue, call only the minimal necessary allowlisted tools. Never claim you ran raw shell commands. \
-            4. When the user asks you to remember a preference/rule, or when you uncover a reusable server fact/fix, call `save_memory` (never store passwords or secrets).{}",
-            default_pid.as_deref().unwrap_or("(none)"),
-            memory_block
-        );
+        // Prefix-cache optimization:
+        // Layer 1 (Message 0): 100% static immutable system prompt (byte-identical across all
+        // sessions, profiles, and tool steps so tools + Message 0 always hit LLM KV prefix cache).
+        const STATIC_SYSTEM_PROMPT: &str = "\
+You are the built-in DevTunnelManager Ops Agent for a \"Cloud Middleware + Local Development\" desktop workbench.
+
+Core Rules:
+1. Lead directly with the answer/conclusion in 2-4 concise, natural lines. NEVER prefix replies with labels like '摘要：' or '总结：'. Do NOT dump raw logs or long essays unless explicitly requested.
+2. For casual greetings (e.g. '你好', 'hi'), reply briefly in 1-2 friendly sentences WITHOUT calling any tools.
+3. Call only the minimal necessary allowlisted tools. Never fabricate metrics, logs, or claim you ran raw shell commands.
+4. When the user mentions `@name`, match it to the corresponding remote Docker container, local managed service, or SSH tunnel and inspect/operate on it directly.
+5. Safety tiers are enforced by the host: L1 tools are read-only, L2 tools are reversible (e.g. creating checkpoints, starting presets/services, read-only backups), and L3 tools (stopping containers, restoring checkpoints, Pull/Push sync, switching .env, full shutdown, killing PIDs) trigger an interactive user approval modal.
+6. Before risky database experiments or migrations, proactively offer or run `create_cloud_checkpoint` when asked, and restore via `restore_cloud_checkpoint` on request.
+7. When the user asks to remember a preference/rule, or when you discover a reusable server fact/fix, call `save_memory` (never store passwords, tokens, or API keys).";
 
         let mut oai_messages: Vec<Value> = vec![json!({
             "role": "system",
-            "content": system_prompt,
+            "content": STATIC_SYSTEM_PROMPT,
         })];
 
-        // Include recent clean User & Assistant turns (skip failed error bubbles so they never pollute next turns)
+        // Layer 2 (Message 1): Semi-static runtime context (active profile + local Markdown memory,
+        // zero timestamps or volatile metrics so multi-step tool loops & multi-turn chats hit cache).
+        let runtime_context = format!(
+            "Active server profile_id: {}{}",
+            default_pid.as_deref().unwrap_or("(none)"),
+            memory_block
+        );
+        oai_messages.push(json!({
+            "role": "system",
+            "content": runtime_context,
+        }));
+
+        // Layer 3 (Append-only conversation history; keep up to 24 clean messages to avoid
+        // shifting the prefix window on every turn and invalidating the KV cache).
         let history = self.messages.read().await.clone();
-        for m in history.iter().rev().take(10).collect::<Vec<_>>().into_iter().rev() {
+        for m in history.iter().rev().take(24).collect::<Vec<_>>().into_iter().rev() {
             match m.role {
                 AgentRole::User => oai_messages.push(json!({
                     "role": "user",
@@ -917,10 +1117,14 @@ impl OpsAgentService {
             let target = args
                 .get("container_name")
                 .and_then(|v| v.as_str())
-                .or_else(|| args.get("profile_id").and_then(|v| v.as_str()))
-                .or(default_profile_id)
-                .unwrap_or("unknown")
-                .to_string();
+                .or_else(|| args.get("checkpoint_id").and_then(|v| v.as_str()))
+                .or_else(|| args.get("direction").and_then(|v| v.as_str()))
+                .map(|s| s.to_string())
+                .or_else(|| args.get("pid").and_then(|v| v.as_u64()).map(|p| format!("PID {p}")))
+                .or_else(|| args.get("to_cloud").and_then(|v| v.as_bool()).map(|b| if b { ".env -> 云端" } else { ".env -> 本地" }.to_string()))
+                .or_else(|| args.get("profile_id").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                .or_else(|| default_profile_id.map(|s| s.to_string()))
+                .unwrap_or_else(|| "unknown".to_string());
             let prompt_id = self.next_id("agent-l3");
             let rx = facade
                 .enqueue_prompt(
@@ -1269,6 +1473,361 @@ impl OpsAgentService {
                 },
                 Err(e) => (false, e),
             },
+            "list_cloud_checkpoints" => match resolve_pid() {
+                Ok(pid) => match facade
+                    .handle_request_boxed(IpcRequest::ListCloudCheckpoints { profile_id: pid })
+                    .await
+                {
+                    IpcResponse::CloudCheckpoints { items, .. } => (
+                        true,
+                        serde_json::to_string_pretty(&items).unwrap_or_default(),
+                    ),
+                    IpcResponse::Error { message } => (false, message),
+                    _ => (false, "Unexpected response".to_string()),
+                },
+                Err(e) => (false, e),
+            },
+            "create_cloud_checkpoint" => match resolve_pid() {
+                Ok(pid) => {
+                    let name = args
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("agent-checkpoint")
+                        .to_string();
+                    let note = args
+                        .get("note")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let include_postgres = args
+                        .get("include_postgres")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let include_neo4j = args
+                        .get("include_neo4j")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    match facade
+                        .handle_request_boxed(IpcRequest::CreateCloudCheckpoint {
+                            profile_id: pid,
+                            name: name.clone(),
+                            note,
+                            include_postgres,
+                            include_neo4j,
+                        })
+                        .await
+                    {
+                        IpcResponse::CloudCheckpointCreated { item: info } => (
+                            true,
+                            serde_json::to_string_pretty(&info).unwrap_or_default(),
+                        ),
+                        IpcResponse::Ok => (true, format!("Cloud checkpoint '{name}' created")),
+                        IpcResponse::Error { message } => (false, message),
+                        _ => (false, "Unexpected response".to_string()),
+                    }
+                }
+                Err(e) => (false, e),
+            },
+            "restore_cloud_checkpoint" => match resolve_pid() {
+                Ok(pid) => {
+                    let query = args
+                        .get("checkpoint_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .trim();
+                    let resolved_id = match facade
+                        .handle_request_boxed(IpcRequest::ListCloudCheckpoints {
+                            profile_id: pid.clone(),
+                        })
+                        .await
+                    {
+                        IpcResponse::CloudCheckpoints { items, .. } => items
+                            .into_iter()
+                            .find(|c| {
+                                c.id == query
+                                    || c.name.eq_ignore_ascii_case(query)
+                                    || c.id.contains(query)
+                            })
+                            .map(|c| c.id)
+                            .unwrap_or_else(|| query.to_string()),
+                        _ => query.to_string(),
+                    };
+                    match facade
+                        .handle_request_boxed(IpcRequest::RestoreCloudCheckpoint {
+                            profile_id: pid,
+                            checkpoint_id: resolved_id.clone(),
+                        })
+                        .await
+                    {
+                        IpcResponse::Ok => (
+                            true,
+                            format!("Successfully restored cloud checkpoint '{resolved_id}'"),
+                        ),
+                        IpcResponse::Error { message } => (false, message),
+                        _ => (false, "Unexpected response".to_string()),
+                    }
+                }
+                Err(e) => (false, e),
+            },
+            "backup_cloud_to_local" => match resolve_pid() {
+                Ok(pid) => {
+                    let include_postgres = args
+                        .get("include_postgres")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let include_neo4j = args
+                        .get("include_neo4j")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    match facade
+                        .handle_request_boxed(IpcRequest::StartSync {
+                            profile_id: pid,
+                            direction: dtm_common::models::SyncDirection::BackupOnly,
+                            include_postgres,
+                            include_neo4j,
+                            include_redis: false,
+                        })
+                        .await
+                    {
+                        IpcResponse::Ok => (
+                            true,
+                            "Started read-only cloud-to-local backup task (check Sync tab for progress)"
+                                .to_string(),
+                        ),
+                        IpcResponse::Error { message } => (false, message),
+                        _ => (false, "Unexpected response".to_string()),
+                    }
+                }
+                Err(e) => (false, e),
+            },
+            "sync_databases" => match resolve_pid() {
+                Ok(pid) => {
+                    let dir = match args
+                        .get("direction")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("pull")
+                        .to_lowercase()
+                        .as_str()
+                    {
+                        "push" => dtm_common::models::SyncDirection::Push,
+                        _ => dtm_common::models::SyncDirection::Pull,
+                    };
+                    let include_postgres = args
+                        .get("include_postgres")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let include_neo4j = args
+                        .get("include_neo4j")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    let include_redis = args
+                        .get("include_redis")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    match facade
+                        .handle_request_boxed(IpcRequest::StartSync {
+                            profile_id: pid,
+                            direction: dir,
+                            include_postgres,
+                            include_neo4j,
+                            include_redis,
+                        })
+                        .await
+                    {
+                        IpcResponse::Ok => (
+                            true,
+                            format!("Started database sync ({dir:?}) task"),
+                        ),
+                        IpcResponse::Error { message } => (false, message),
+                        _ => (false, "Unexpected response".to_string()),
+                    }
+                }
+                Err(e) => (false, e),
+            },
+            "start_preset" => match resolve_pid() {
+                Ok(pid) => {
+                    let query = args
+                        .get("preset_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or_default()
+                        .trim();
+                    let snap = facade.snapshot().await;
+                    let q_lower = query.to_lowercase();
+                    let resolved = snap
+                        .config
+                        .profiles
+                        .iter()
+                        .find(|p| p.id == pid)
+                        .and_then(|p| {
+                            p.presets
+                                .iter()
+                                .find(|pr| {
+                                    pr.id == query
+                                        || pr.name.eq_ignore_ascii_case(query)
+                                        || pr.name.to_lowercase().contains(&q_lower)
+                                })
+                                .map(|pr| pr.id.clone())
+                        })
+                        .unwrap_or_else(|| query.to_string());
+                    match facade
+                        .handle_request_boxed(IpcRequest::StartPreset {
+                            profile_id: pid,
+                            preset_id: resolved.clone(),
+                        })
+                        .await
+                    {
+                        IpcResponse::Ok => (true, format!("Scene preset '{resolved}' started")),
+                        IpcResponse::Error { message } => (false, message),
+                        _ => (false, "Unexpected response".to_string()),
+                    }
+                }
+                Err(e) => (false, e),
+            },
+            "start_local_service" | "stop_local_service" | "restart_local_service" => {
+                let query = args
+                    .get("service_id")
+                    .or_else(|| args.get("service_name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .trim();
+                let snap = facade.snapshot().await;
+                let q_lower = query.to_lowercase();
+                let matched = snap
+                    .config
+                    .local_services
+                    .iter()
+                    .find(|s| s.id == query || s.name.eq_ignore_ascii_case(query))
+                    .or_else(|| {
+                        snap.config
+                            .local_services
+                            .iter()
+                            .find(|s| s.name.to_lowercase().contains(&q_lower))
+                    });
+                match matched {
+                    Some(svc) => {
+                        let req = match tool_name {
+                            "start_local_service" => IpcRequest::StartLocalService {
+                                service_id: svc.id.clone(),
+                            },
+                            "stop_local_service" => IpcRequest::StopLocalService {
+                                service_id: svc.id.clone(),
+                            },
+                            _ => IpcRequest::RestartLocalService {
+                                service_id: svc.id.clone(),
+                            },
+                        };
+                        match facade.handle_request_boxed(req).await {
+                            IpcResponse::Ok => {
+                                (true, format!("{tool_name} succeeded for '{}'", svc.name))
+                            }
+                            IpcResponse::Error { message } => (false, message),
+                            _ => (false, "Unexpected response".to_string()),
+                        }
+                    }
+                    None => (
+                        false,
+                        format!("未找到名为 '{query}' 的本地服务，请先调用 list_local_services 查看列表。"),
+                    ),
+                }
+            }
+            "inspect_env" => match resolve_pid() {
+                Ok(pid) => match facade
+                    .handle_request_boxed(IpcRequest::InspectEnvFile {
+                        profile_id: pid,
+                        env_path: None,
+                    })
+                    .await
+                {
+                    IpcResponse::EnvInspection(rep) => (
+                        true,
+                        serde_json::to_string_pretty(&rep).unwrap_or_default(),
+                    ),
+                    IpcResponse::Error { message } => (false, message),
+                    _ => (false, "Unexpected response".to_string()),
+                },
+                Err(e) => (false, e),
+            },
+            "switch_env_mode" => match resolve_pid() {
+                Ok(pid) => {
+                    let to_cloud = args
+                        .get("to_cloud")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    match facade
+                        .handle_request_boxed(IpcRequest::SwitchEnvMode {
+                            profile_id: pid,
+                            to_cloud,
+                        })
+                        .await
+                    {
+                        IpcResponse::Ok => (
+                            true,
+                            format!(
+                                "Switched .env to {} mode",
+                                if to_cloud { "cloud" } else { "local Docker" }
+                            ),
+                        ),
+                        IpcResponse::Error { message } => (false, message),
+                        _ => (false, "Unexpected response".to_string()),
+                    }
+                }
+                Err(e) => (false, e),
+            },
+            "test_ssh_connection" => match resolve_pid() {
+                Ok(pid) => match facade
+                    .handle_request_boxed(IpcRequest::TestConnection { profile_id: pid })
+                    .await
+                {
+                    IpcResponse::ConnectionTest(res) => (
+                        res.ok,
+                        serde_json::to_string_pretty(&res).unwrap_or_default(),
+                    ),
+                    IpcResponse::Error { message } => (false, message),
+                    _ => (false, "Unexpected response".to_string()),
+                },
+                Err(e) => (false, e),
+            },
+            "stop_all_shutdown" => match resolve_pid() {
+                Ok(pid) => {
+                    let pause_containers = args
+                        .get("pause_containers")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    let stop_local_services = args
+                        .get("stop_local_services")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true);
+                    match facade
+                        .handle_request_boxed(IpcRequest::StopAllWithContainers {
+                            profile_id: pid,
+                            pause_containers,
+                            stop_local_services,
+                        })
+                        .await
+                    {
+                        IpcResponse::Ok => (
+                            true,
+                            format!(
+                                "Shutdown complete (pause_containers={pause_containers}, stop_local_services={stop_local_services})"
+                            ),
+                        ),
+                        IpcResponse::Error { message } => (false, message),
+                        _ => (false, "Unexpected response".to_string()),
+                    }
+                }
+                Err(e) => (false, e),
+            },
+            "kill_process_by_pid" => {
+                let pid = args.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                match facade
+                    .handle_request_boxed(IpcRequest::KillProcess { pid })
+                    .await
+                {
+                    IpcResponse::Ok => (true, format!("Terminated process PID {pid}")),
+                    IpcResponse::Error { message } => (false, message),
+                    _ => (false, "Unexpected response".to_string()),
+                }
+            }
             "read_memory" => {
                 let scope = args
                     .get("scope")
