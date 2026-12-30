@@ -35,6 +35,7 @@ import {
   Eraser,
   Cpu,
   GripVertical,
+  Sparkles,
 } from "lucide-react";
 import type { LocalServiceConfig, LocalServiceRuntimeStatus } from "../types";
 import { SpotlightCard } from "../components/SpotlightCard";
@@ -393,6 +394,7 @@ interface LocalServicesViewProps {
   onReorderServices: (services: LocalServiceConfig[]) => void;
   onFetchLogs: (id: string) => void;
   onClearLogs: (id: string) => void;
+  onAskAgent: (prompt: string) => void;
 }
 
 export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
@@ -410,6 +412,7 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
   onReorderServices,
   onFetchLogs,
   onClearLogs,
+  onAskAgent,
 }) => {
   const { t } = useI18n();
   const [modalOpen, setModalOpen] = useState(false);
@@ -474,6 +477,15 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
     const q = logFilter.trim().toLowerCase();
     return lines.filter((l) => l.toLowerCase().includes(q));
   }, [liveLogs, logServiceId, logFilter]);
+
+  useEffect(() => {
+    if (!logServiceId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLogServiceId(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [logServiceId]);
 
   useEffect(() => {
     if (logServiceId && autoScroll) {
@@ -767,11 +779,33 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button
+                    onClick={() => {
+                      const selected = window.getSelection()?.toString().trim() ?? "";
+                      const excerpt = selected
+                        ? selected
+                        : activeLines
+                            .slice(-40)
+                            .map((r) => stripAnsi(r))
+                            .join("\n");
+                      const trimmed = excerpt.slice(0, 3500);
+                      const prompt = trimmed
+                        ? `请帮我分析本地服务 @${activeLogService.name} 的以下日志报错原因，并给出修复建议：\n\`\`\`\n${trimmed}\n\`\`\``
+                        : `请检查本地服务 @${activeLogService.name} 的运行状态与日志。`;
+                      setLogServiceId(null);
+                      onAskAgent(prompt);
+                    }}
+                    title={t("带选中日志（或最新日志）直接向 Agent 提问", "Send selected or recent logs to Ops Agent")}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-[var(--accent)]/12 text-[var(--accent)] hover:bg-[var(--accent)]/20 transition cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {t("问 Agent", "Ask Agent")}
+                  </button>
+                  <button
                     onClick={() => onClearLogs(activeLogService.id)}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
                   >
                     <Eraser className="w-3.5 h-3.5" />
-                    清空
+                    {t("清空", "Clear")}
                   </button>
                   <button
                     onClick={() => setLogServiceId(null)}
@@ -802,18 +836,26 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                 </label>
               </div>
 
-              <div className="flex-1 overflow-y-auto p-4 font-mono text-[12px] leading-relaxed select-text bg-[#f8fafc] dark:bg-[#0e1117]">
+              <div className="flex-1 overflow-y-auto p-3 font-mono text-[11.5px] leading-[1.65] select-text bg-[#f8fafc] dark:bg-[#0e1117]">
                 {activeLines.length === 0 ? (
-                  <div className="py-12 text-center text-[var(--text-muted)]">
-                    暂无输出日志（启动服务后 stdout / stderr 会实时流式显示）
+                  <div className="py-12 text-center text-[var(--text-muted)] font-sans text-[12.5px]">
+                    {t("暂无输出日志（启动服务后 stdout / stderr 会实时流式显示）", "No logs yet")}
                   </div>
                 ) : (
                   activeLines.map((rawLine, i) => {
                     const line = stripAnsi(rawLine);
                     const color = classifyLogColor(line);
                     return (
-                      <div key={i} className={`${color} whitespace-pre-wrap break-all`}>
-                        {line}
+                      <div
+                        key={i}
+                        className="flex gap-3 px-2 py-0.5 rounded hover:bg-black/[0.03] dark:hover:bg-white/[0.04]"
+                      >
+                        <span className="w-8 text-right text-zinc-400 dark:text-zinc-600 select-none shrink-0 tabular-nums">
+                          {i + 1}
+                        </span>
+                        <span className={`${color} whitespace-pre-wrap break-all`}>
+                          {line}
+                        </span>
                       </div>
                     );
                   })

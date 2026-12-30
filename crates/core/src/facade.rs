@@ -1779,8 +1779,9 @@ impl CoreFacade {
             IpcRequest::AgentSendMessage {
                 profile_id,
                 message,
+                images,
             } => {
-                match Box::pin(self.agent.send_message(self.clone(), profile_id, message)).await {
+                match Box::pin(self.agent.send_message(self.clone(), profile_id, message, images)).await {
                     Ok(()) => IpcResponse::Ok,
                     Err(err) => IpcResponse::Error {
                         message: format!("{err:#}"),

@@ -760,6 +760,11 @@ export const App: React.FC = () => {
               metrics={activeMetrics}
               tunnels={snapshot.tunnels}
               containers={snapshot.containers}
+              containerGroupOverrides={
+                activeProfile
+                  ? snapshot.container_group_overrides[activeProfile.id] ?? {}
+                  : {}
+              }
               remoteContainerGroups={remoteContainerGroups}
               localServiceGroups={localServiceGroups}
               onStartTunnel={(pid, tid) =>
@@ -909,6 +914,15 @@ export const App: React.FC = () => {
               onClearLogs={async (id) => {
                 await callAction({ type: "clear_local_service_logs", service_id: id });
                 setLocalServiceLogs((prev) => ({ ...prev, [id]: [] }));
+              }}
+              onAskAgent={(prompt) => {
+                setActiveTab("agent");
+                callAction({
+                  type: "agent_send_message",
+                  profile_id: activeProfile?.id ?? null,
+                  message: prompt,
+                  images: [],
+                });
               }}
             />
           )}
@@ -1178,11 +1192,15 @@ export const App: React.FC = () => {
               messages={snapshot.agent_messages}
               busy={snapshot.agent_busy}
               activeProfileId={activeProfile?.id}
-              onSend={(pid, message) =>
+              containers={snapshot.containers}
+              localServices={snapshot.config.local_services ?? []}
+              tunnels={activeProfile?.tunnels ?? []}
+              onSend={(pid, message, images) =>
                 callAction({
                   type: "agent_send_message",
                   profile_id: pid ?? null,
                   message,
+                  images: images ?? [],
                 })
               }
               onNewSession={async (pid) => {
@@ -1399,6 +1417,15 @@ export const App: React.FC = () => {
             },
             `已重启容器 ${logsDrawer.name}`
           );
+        }}
+        onAskAgent={(prompt) => {
+          setActiveTab("agent");
+          callAction({
+            type: "agent_send_message",
+            profile_id: activeProfile?.id ?? null,
+            message: prompt,
+            images: [],
+          });
         }}
         onClose={() => setLogsDrawer(null)}
         onToast={(m) => showToast(m)}

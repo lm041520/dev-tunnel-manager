@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -14,8 +14,21 @@ import {
   History,
   MessageSquare,
   BookOpen,
+  ImagePlus,
+  X,
+  AtSign,
+  Box,
+  Cpu,
+  Plug,
 } from "lucide-react";
-import type { AgentChatMessage, AgentConfig, AgentSessionSummary } from "../types";
+import type {
+  AgentChatMessage,
+  AgentConfig,
+  AgentSessionSummary,
+  ContainerInfo,
+  LocalServiceConfig,
+  TunnelRule,
+} from "../types";
 import { Modal } from "../components/Modal";
 import { SpotlightCard } from "../components/SpotlightCard";
 import { useI18n } from "../lib/i18n";
@@ -27,7 +40,10 @@ interface AgentViewProps {
   messages: AgentChatMessage[];
   busy: boolean;
   activeProfileId?: string;
-  onSend: (profileId: string | undefined, message: string) => void;
+  containers: ContainerInfo[];
+  localServices: LocalServiceConfig[];
+  tunnels: TunnelRule[];
+  onSend: (profileId: string | undefined, message: string, images?: string[]) => void;
   onNewSession: (profileId: string | undefined) => void;
   onSelectSession: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => void;
@@ -35,6 +51,43 @@ interface AgentViewProps {
   onClear: () => void;
   onSaveConfig: (config: AgentConfig, apiKey?: string) => void;
   onTestConnection: (baseUrl: string, model: string, apiKeyOverride?: string) => void;
+}
+
+interface MentionItem {
+  kind: "container" | "service" | "tunnel";
+  label: string;
+  sub: string;
+  insertText: string;
+}
+
+async function compressImageFile(file: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("read failed"));
+    reader.onload = () => {
+      const dataUrl = String(reader.result ?? "");
+      const img = new Image();
+      img.onerror = () => resolve(dataUrl);
+      img.onload = () => {
+        const maxDim = 1400;
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const scale = maxDim / Math.max(width, height);
+          width = Math.round(width * scale);
+          height = Math.round(height * scale);
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return resolve(dataUrl);
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", 0.82));
+      };
+      img.src = dataUrl;
+    };
+    reader.readAsDataURL(file);
+  });
 }
 
 const QUICK_PROMPTS_ZH = [
@@ -58,6 +111,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
   messages,
   busy,
   activeProfileId,
+  containers,
+  localServices,
+  tunnels,
   onSend,
   onNewSession,
   onSelectSession,
@@ -70,6 +126,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const { isEn, t } = useI18n();
   const quickPrompts = isEn ? QUICK_PROMPTS_EN : QUICK_PROMPTS_ZH;
   const [draft, setDraft] = useState("");
+  const [attachedImages, setAttachedImages] = useState<string[]>([]);
+  const [mentionIdx, setMentionIdx] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [baseUrl, setBaseUrl] = useState(agentConfig.base_url);
@@ -77,6 +135,93 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const [apiKey, setApiKey] = useState("");
   const [maxSteps, setMaxSteps] = useState(String(agentConfig.max_tool_steps));
   const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const allMentions = useMemo<MentionItem[]>(() => {
+    const list: MentionItem[] = [];
+    for (const c of containers) {
+      list.push({
+        kind: "container",
+        label: c.name,
+        sub: `${c.state === "running" ? t("运行中", "running") : t("已停止", "stopped")} · ${c.project || "docker"}`,
+        insertText: `@${c.name} `,
+      });
+    }
+    for (const s of localServices) {
+      list.push({
+        kind: "service",
+        label: s.name,
+        sub: `${t("本地服务", "local")}${s.port ? ` :${s.port}` : ""}`,
+        insertText: `@${s.name} `,
+      });
+    }
+    for (const r of tunnels) {
+      list.push({
+        kind: "tunnel",
+        label: r.name,
+        sub: `${t("隧道", "tunnel")} :${r.local_port}`,
+        insertText: `@${r.name} `,
+      });
+    }
+    return list;
+  }, [containers, localServices, tunnels, t]);
+
+  // Detect active @mention query at the end of draft
+  const activeMentionMatch = useMemo(() => {
+    const m = draft.match(/(?:^|\s)@([^\s@]*)$/);
+    return m ? { query: m[1], full: m[0] } : null;
+  }, [draft]);
+
+  const filteredMentions = useMemo(() => {
+    if (!activeMentionMatch) return [];
+    const q = activeMentionMatch.query.toLowerCase();
+    return allMentions
+      .filter((item) => !q || item.label.toLowerCase().includes(q))
+      .slice(0, 8);
+  }, [activeMentionMatch, allMentions]);
+
+  useEffect(() => {
+    setMentionIdx(0);
+  }, [activeMentionMatch?.query]);
+
+  const selectMention = (item: MentionItem) => {
+    if (!activeMentionMatch) return;
+    const prefixLen = draft.length - activeMentionMatch.full.length;
+    const leadingSpace = activeMentionMatch.full.startsWith(" ") ? " " : "";
+    setDraft(draft.slice(0, prefixLen) + leadingSpace + item.insertText);
+    inputRef.current?.focus();
+  };
+
+  const addImageFiles = async (files: Iterable<Blob>) => {
+    const next: string[] = [];
+    for (const f of files) {
+      if (attachedImages.length + next.length >= 4) break;
+      try {
+        next.push(await compressImageFile(f));
+      } catch {
+        // ignore invalid image
+      }
+    }
+    if (next.length > 0) {
+      setAttachedImages((prev) => [...prev, ...next].slice(0, 4));
+    }
+  };
+
+  const handlePaste = async (e: React.ClipboardEvent) => {
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const imgFiles: Blob[] = [];
+    for (const it of items) {
+      if (it.type.startsWith("image/")) {
+        const f = it.getAsFile();
+        if (f) imgFiles.push(f);
+      }
+    }
+    if (imgFiles.length > 0) {
+      e.preventDefault();
+      await addImageFiles(imgFiles);
+    }
+  };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -99,9 +244,11 @@ export const AgentView: React.FC<AgentViewProps> = ({
 
   const handleSend = () => {
     const trimmed = draft.trim();
-    if (!trimmed || busy) return;
+    if ((!trimmed && attachedImages.length === 0) || busy) return;
+    const imgs = attachedImages;
     setDraft("");
-    onSend(activeProfileId, trimmed);
+    setAttachedImages([]);
+    onSend(activeProfileId, trimmed, imgs);
   };
 
   return (
@@ -319,28 +466,148 @@ export const AgentView: React.FC<AgentViewProps> = ({
         )}
       </div>
 
-      {/* Bottom Input */}
-      <div className="nordic-card rounded-2xl p-2.5 flex items-center gap-2 shrink-0">
-        <input
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              handleSend();
-            }
-          }}
-          placeholder={t("输入运维指令，Enter 发送...", "Type an ops command, press Enter to send...")}
-          className="flex-1 bg-transparent px-2.5 py-1.5 text-[13px] outline-none select-text"
-        />
-        <button
-          disabled={busy || !draft.trim()}
-          onClick={handleSend}
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-45 transition cursor-pointer"
-        >
-          <Send className="w-3.5 h-3.5" />
-          {busy ? t("处理中", "Running") : t("发送", "Send")}
-        </button>
+      {/* Bottom Input with @ Mention Popover & Clipboard Screenshot Support */}
+      <div className="relative shrink-0">
+        {activeMentionMatch && filteredMentions.length > 0 && (
+          <div className="absolute left-0 right-0 bottom-full mb-2 z-30 bg-white dark:bg-[#181c26] border border-[var(--border-strong)] rounded-2xl shadow-2xl p-1.5 max-h-[240px] overflow-y-auto">
+            <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+              {t("提及容器 / 本地服务 / 隧道（↑↓ 选择，Enter 插入）", "Mention container / local service / tunnel")}
+            </div>
+            {filteredMentions.map((item, idx) => (
+              <button
+                key={`${item.kind}-${item.label}`}
+                type="button"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  selectMention(item);
+                }}
+                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-[12px] transition cursor-pointer ${
+                  idx === mentionIdx
+                    ? "bg-[var(--accent)]/12 text-[var(--accent)] font-medium"
+                    : "hover:bg-[var(--hover)] text-[var(--text-primary)]"
+                }`}
+              >
+                <span className="flex items-center gap-2 min-w-0">
+                  {item.kind === "container" ? (
+                    <Box className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                  ) : item.kind === "service" ? (
+                    <Cpu className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
+                  ) : (
+                    <Plug className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                  )}
+                  <span className="truncate">{item.label}</span>
+                </span>
+                <span className="font-mono text-[10.5px] text-[var(--text-muted)] shrink-0">
+                  {item.sub}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+
+        <div className="nordic-card rounded-2xl p-2.5 space-y-2">
+          {attachedImages.length > 0 && (
+            <div className="flex items-center gap-2 flex-wrap px-1.5 pt-0.5">
+              {attachedImages.map((src, idx) => (
+                <div
+                  key={idx}
+                  className="relative group w-14 h-14 rounded-xl overflow-hidden border border-[var(--border-strong)] bg-[var(--subtle)]"
+                >
+                  <img src={src} alt="screenshot" className="w-full h-full object-cover" />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachedImages((prev) => prev.filter((_, i) => i !== idx))
+                    }
+                    className="absolute top-0.5 right-0.5 w-4 h-4 rounded-full bg-black/70 text-white flex items-center justify-center opacity-0 group-hover:opacity-100 transition cursor-pointer"
+                  >
+                    <X className="w-2.5 h-2.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              title={t("输入 @ 提及容器或服务", "Mention container or service (@)")}
+              onClick={() => {
+                setDraft((prev) => (prev && !prev.endsWith(" ") ? `${prev} @` : `${prev}@`));
+                inputRef.current?.focus();
+              }}
+              className="p-2 rounded-xl text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--accent)] transition cursor-pointer shrink-0"
+            >
+              <AtSign className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              title={t("添加截图（也支持直接 Ctrl+V 粘贴）", "Attach screenshot (or paste with Ctrl+V)")}
+              onClick={() => fileInputRef.current?.click()}
+              className="p-2 rounded-xl text-[var(--text-secondary)] hover:bg-[var(--hover)] hover:text-[var(--accent)] transition cursor-pointer shrink-0"
+            >
+              <ImagePlus className="w-4 h-4" />
+            </button>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              multiple
+              className="hidden"
+              onChange={(e) => {
+                if (e.target.files) addImageFiles(Array.from(e.target.files));
+                e.target.value = "";
+              }}
+            />
+            <input
+              ref={inputRef}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onPaste={handlePaste}
+              onKeyDown={(e) => {
+                if (activeMentionMatch && filteredMentions.length > 0) {
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    setMentionIdx((i) => (i + 1) % filteredMentions.length);
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    setMentionIdx((i) => (i - 1 + filteredMentions.length) % filteredMentions.length);
+                    return;
+                  }
+                  if (e.key === "Enter" || e.key === "Tab") {
+                    e.preventDefault();
+                    selectMention(filteredMentions[mentionIdx] ?? filteredMentions[0]);
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setDraft((d) => d.replace(/@[^\s@]*$/, ""));
+                    return;
+                  }
+                }
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  handleSend();
+                }
+              }}
+              placeholder={t(
+                "输入运维指令，支持 @ 提及容器/服务 或 Ctrl+V 粘贴截图...",
+                "Type an ops command, @ mention container/service, or Ctrl+V screenshot..."
+              )}
+              className="flex-1 bg-transparent px-1.5 py-1.5 text-[13px] outline-none select-text"
+            />
+            <button
+              disabled={busy || (!draft.trim() && attachedImages.length === 0)}
+              onClick={handleSend}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-45 transition cursor-pointer shrink-0"
+            >
+              <Send className="w-3.5 h-3.5" />
+              {busy ? t("处理中", "Running") : t("发送", "Send")}
+            </button>
+          </div>
+        </div>
       </div>
 
       {/* API Settings Modal */}

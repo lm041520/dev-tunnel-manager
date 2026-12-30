@@ -40,6 +40,8 @@ pub fn classify_tool_level(tool_name: &str) -> Option<ToolLevel> {
         | "get_server_metrics"
         | "list_docker_containers"
         | "get_container_logs"
+        | "list_local_services"
+        | "get_local_service_logs"
         | "query_docker_disk_usage"
         | "run_preflight"
         | "run_readonly_db_query"
@@ -97,6 +99,23 @@ pub fn build_tool_schemas() -> Vec<Value> {
                     "tail": { "type": "integer", "description": "Number of tail lines (10-120, default 60)" }
                 },
                 "required": ["container_name"]
+            }),
+        ),
+        tool_def(
+            "list_local_services",
+            "List configured local managed dev services (microservices, workers, frontend servers) and their live runtime status & PIDs (L1 read-only).",
+            json!({ "type": "object", "properties": {}, "required": [] }),
+        ),
+        tool_def(
+            "get_local_service_logs",
+            "Fetch recent log lines from a local managed service by service_id or service_name (L1 read-only, capped at 120 lines).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "service_id": { "type": "string", "description": "Local service ID or display name (e.g. 'API Server')" },
+                    "tail": { "type": "integer", "description": "Number of tail lines (10-120, default 60)" }
+                },
+                "required": ["service_id"]
             }),
         ),
         tool_def(
@@ -581,9 +600,15 @@ impl OpsAgentService {
         facade: Arc<CoreFacade>,
         profile_id: Option<String>,
         user_message: String,
+        images: Vec<String>,
     ) -> Result<()> {
         let trimmed = user_message.trim();
-        if trimmed.is_empty() {
+        let clean_images: Vec<String> = images
+            .into_iter()
+            .filter(|u| u.starts_with("data:image/"))
+            .take(4)
+            .collect();
+        if trimmed.is_empty() && clean_images.is_empty() {
             bail!("消息不能为空");
         }
         if self
@@ -594,9 +619,20 @@ impl OpsAgentService {
             bail!("运维 Agent 正在处理上一条指令，请稍候");
         }
 
+        let effective_text = if trimmed.is_empty() {
+            "请帮我分析这张截图中的问题并给出排查建议"
+        } else {
+            trimmed
+        };
+        let display_text = if clean_images.is_empty() {
+            effective_text.to_string()
+        } else {
+            format!("{effective_text}\n\n[已附带 {} 张截图]", clean_images.len())
+        };
+
         // Ensure an active persisted session exists before pushing the user message.
         if self.active_session_id.read().await.is_none() {
-            let title: String = trimmed.chars().take(18).collect();
+            let title: String = effective_text.chars().take(18).collect();
             let sid = format!("sess-{}", Utc::now().timestamp_millis());
             let _ = self
                 .store
@@ -605,19 +641,22 @@ impl OpsAgentService {
         }
 
         facade.emit_event(IpcEvent::AgentBusyChanged { busy: true });
-        self.push_message(&facade, AgentRole::User, trimmed, None)
+        self.push_message(&facade, AgentRole::User, display_text, None)
             .await;
 
         let svc = self.clone();
+        let has_images = !clean_images.is_empty();
         tokio::spawn(async move {
-            if let Err(err) = svc.run_conversation_turn(&facade, profile_id).await {
-                svc.push_message(
-                    &facade,
-                    AgentRole::Assistant,
-                    format!("执行中断：{err:#}"),
-                    None,
-                )
-                .await;
+            if let Err(err) = svc
+                .run_conversation_turn(&facade, profile_id, clean_images)
+                .await
+            {
+                let mut err_msg = format!("执行中断：{err:#}");
+                if has_images && (err_msg.contains("400") || err_msg.contains("422") || err_msg.contains("image")) {
+                    err_msg.push_str("\n\n提示：当前配置的模型可能不支持图片输入，可在右上角「API 配置」换用多模态模型（如 gpt-4o-mini / gemini / qwen-vl），或直接点击日志中的「问 Agent」发送文本。");
+                }
+                svc.push_message(&facade, AgentRole::Assistant, err_msg, None)
+                    .await;
             }
             svc.busy.store(false, Ordering::SeqCst);
             facade.emit_event(IpcEvent::AgentBusyChanged { busy: false });
@@ -630,6 +669,7 @@ impl OpsAgentService {
         &self,
         facade: &Arc<CoreFacade>,
         active_profile_id: Option<String>,
+        attached_images: Vec<String>,
     ) -> Result<()> {
         let snap = facade.snapshot().await;
         let agent_cfg = snap.config.agent.clone();
@@ -711,6 +751,29 @@ impl OpsAgentService {
                     }));
                 }
                 _ => {}
+            }
+        }
+
+        // Attach multimodal vision parts to the latest user message when screenshots are provided.
+        if !attached_images.is_empty() {
+            if let Some(last_user) = oai_messages
+                .iter_mut()
+                .rev()
+                .find(|m| m.get("role").and_then(|r| r.as_str()) == Some("user"))
+            {
+                let text = last_user
+                    .get("content")
+                    .and_then(|c| c.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                let mut parts: Vec<Value> = vec![json!({ "type": "text", "text": text })];
+                for img_url in &attached_images {
+                    parts.push(json!({
+                        "type": "image_url",
+                        "image_url": { "url": img_url }
+                    }));
+                }
+                last_user["content"] = Value::Array(parts);
             }
         }
 
@@ -986,6 +1049,80 @@ impl OpsAgentService {
                 }
                 Err(e) => (false, e),
             },
+            "list_local_services" => {
+                let snap = facade.snapshot().await;
+                let items: Vec<Value> = snap
+                    .config
+                    .local_services
+                    .iter()
+                    .map(|s| {
+                        let rt = snap.local_services_runtime.iter().find(|r| r.id == s.id);
+                        json!({
+                            "id": s.id,
+                            "name": s.name,
+                            "group": s.group,
+                            "port": s.port,
+                            "state": rt.map(|r| &r.state),
+                            "pid": rt.and_then(|r| r.pid),
+                            "port_ready": rt.and_then(|r| r.port_ready),
+                            "log_count": rt.map(|r| r.log_count).unwrap_or(0),
+                        })
+                    })
+                    .collect();
+                (
+                    true,
+                    serde_json::to_string_pretty(&items).unwrap_or_default(),
+                )
+            }
+            "get_local_service_logs" => {
+                let query = args
+                    .get("service_id")
+                    .or_else(|| args.get("service_name"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or_default()
+                    .trim();
+                let tail = args
+                    .get("tail")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(60)
+                    .clamp(10, 120) as usize;
+                let snap = facade.snapshot().await;
+                let q_lower = query.to_lowercase();
+                let matched = snap
+                    .config
+                    .local_services
+                    .iter()
+                    .find(|s| s.id == query || s.name.eq_ignore_ascii_case(query))
+                    .or_else(|| {
+                        snap.config
+                            .local_services
+                            .iter()
+                            .find(|s| s.name.to_lowercase().contains(&q_lower))
+                    });
+                match matched {
+                    Some(svc) => match facade
+                        .handle_request_boxed(IpcRequest::GetLocalServiceLogs {
+                            service_id: svc.id.clone(),
+                            tail,
+                        })
+                        .await
+                    {
+                        IpcResponse::LocalServiceLogs { lines, .. } => {
+                            if lines.is_empty() {
+                                (true, format!("本地服务 '{}' 暂无日志输出。", svc.name))
+                            } else {
+                                (true, lines.join("\n"))
+                            }
+                        }
+                        IpcResponse::Error { message } => (false, message),
+                        _ => (false, "Unexpected response".to_string()),
+                    },
+                    None => (
+                        false,
+                        format!("未找到名为 '{query}' 的本地服务，可先调用 list_local_services 查看列表。"),
+                    ),
+                }
+            }
             "query_docker_disk_usage" => match resolve_pid() {
                 Ok(pid) => match facade.handle_request_boxed(IpcRequest::QueryDockerDiskUsage { profile_id: pid })
                 .await

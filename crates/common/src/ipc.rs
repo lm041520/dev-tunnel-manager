@@ -214,10 +214,12 @@ pub enum IpcRequest {
         model: String,
         api_key_override: Option<String>,
     },
-    /// Sends a natural-language ops query to the built-in Ops Agent.
+    /// Sends a natural-language ops query (with optional base64 data-URL screenshots) to the built-in Ops Agent.
     AgentSendMessage {
         profile_id: Option<String>,
         message: String,
+        #[serde(default)]
+        images: Vec<String>,
     },
     /// Clears messages in the active Ops Agent session.
     AgentClearHistory,

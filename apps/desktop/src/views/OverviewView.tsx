@@ -13,6 +13,7 @@ import {
   Layers,
   ChevronDown,
   MoonStar,
+  Pencil,
 } from "lucide-react";
 import type {
   ContainerInfo,
@@ -35,6 +36,7 @@ interface OverviewViewProps {
   metrics?: ServerMetrics;
   tunnels: TunnelRuntimeStatus[];
   containers: ContainerInfo[];
+  containerGroupOverrides: Record<string, string>;
   remoteContainerGroups: string[];
   localServiceGroups: string[];
   onStartTunnel: (profileId: string, tunnelId: string) => void;
@@ -71,6 +73,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   metrics,
   tunnels,
   containers,
+  containerGroupOverrides,
   remoteContainerGroups,
   localServiceGroups,
   onStartTunnel,
@@ -88,13 +91,66 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
 }) => {
   const { t } = useI18n();
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
+  const [editingRuleId, setEditingRuleId] = useState<string | null>(null);
   const [name, setName] = useState("");
   const [service, setService] = useState<ServiceKind>("postgres");
   const [mode, setMode] = useState<ForwardMode>("local");
   const [localPort, setLocalPort] = useState("5432");
   const [remotePort, setRemotePort] = useState("5432");
+  const [selectedContainerGroup, setSelectedContainerGroup] = useState("");
   const [linkedContainer, setLinkedContainer] = useState("");
   const [autoWake, setAutoWake] = useState(true);
+
+  const groupedContainers = React.useMemo(() => {
+    const map = new Map<string, ContainerInfo[]>();
+    for (const c of containers) {
+      const grp = containerGroupOverrides[c.name] || c.project?.trim() || "独立容器";
+      const list = map.get(grp) ?? [];
+      list.push(c);
+      map.set(grp, list);
+    }
+    return map;
+  }, [containers, containerGroupOverrides]);
+
+  const containerGroupNames = React.useMemo(
+    () => Array.from(groupedContainers.keys()),
+    [groupedContainers]
+  );
+
+  const openAddRuleModal = () => {
+    setEditingRuleId(null);
+    setName("");
+    setService("postgres");
+    setMode("local");
+    setLocalPort("5432");
+    setRemotePort("5432");
+    setSelectedContainerGroup("");
+    setLinkedContainer("");
+    setAutoWake(true);
+    setRuleModalOpen(true);
+  };
+
+  const openEditRuleModal = (rule: TunnelRule) => {
+    setEditingRuleId(rule.id);
+    setName(rule.name);
+    setService(rule.service);
+    setMode(rule.mode);
+    setLocalPort(String(rule.local_port));
+    setRemotePort(String(rule.remote_port));
+    const lc = rule.linked_container ?? "";
+    setLinkedContainer(lc);
+    if (lc) {
+      const found = containers.find((c) => c.name === lc);
+      const grp = found
+        ? containerGroupOverrides[found.name] || found.project?.trim() || "独立容器"
+        : "";
+      setSelectedContainerGroup(grp);
+    } else {
+      setSelectedContainerGroup("");
+    }
+    setAutoWake(rule.auto_wake_container);
+    setRuleModalOpen(true);
+  };
 
   const [stopMenuOpen, setStopMenuOpen] = useState(false);
   const [presetModalOpen, setPresetModalOpen] = useState(false);
@@ -148,21 +204,25 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     if (!profile) return;
     const lp = parseInt(localPort, 10) || 5432;
     const rp = parseInt(remotePort, 10) || lp;
+    const existing = editingRuleId
+      ? profile.tunnels.find((r) => r.id === editingRuleId)
+      : undefined;
     const rule: TunnelRule = {
-      id: `rule-${Date.now()}`,
+      id: editingRuleId ?? `rule-${Date.now()}`,
       name: name.trim() || `${service.toUpperCase()} :${lp}`,
       mode,
       service,
-      local_host: "127.0.0.1",
+      local_host: existing?.local_host ?? "127.0.0.1",
       local_port: lp,
-      remote_host: "127.0.0.1",
+      remote_host: existing?.remote_host ?? "127.0.0.1",
       remote_port: rp,
-      auto_start: false,
+      auto_start: existing?.auto_start ?? false,
       linked_container: linkedContainer.trim() || null,
       auto_wake_container: autoWake,
     };
     onUpsertTunnel(profile.id, rule);
     setRuleModalOpen(false);
+    setEditingRuleId(null);
     setName("");
   };
 
@@ -370,7 +430,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 {t("导入 ~/.ssh/config", "Import ~/.ssh/config")}
               </button>
               <button
-                onClick={() => setRuleModalOpen(true)}
+                onClick={openAddRuleModal}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
@@ -553,6 +613,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                           {st === "connected" ? formatUptime(rt?.connected_since) : t("已停止", "Stopped")}
                         </span>
                         <button
+                          onClick={() => openEditRuleModal(rule)}
+                          title={t("编辑规则", "Edit rule")}
+                          className="opacity-0 group-hover:opacity-100 p-1 rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] transition cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
                           onClick={() => onDeleteTunnel(profile.id, rule.id)}
                           title={t("删除规则", "Delete rule")}
                           className="opacity-0 group-hover:opacity-100 p-1 rounded text-[var(--text-muted)] hover:text-rose-600 transition cursor-pointer"
@@ -569,26 +636,33 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         </div>
       )}
 
-      {/* Add Tunnel Rule Modal */}
+      {/* Add / Edit Tunnel Rule Modal */}
       <Modal
         open={ruleModalOpen}
         onClose={() => setRuleModalOpen(false)}
-        title="新增端口转发规则"
-        subtitle="支持本地转发 (-L)、反向转发 (-R) 与 SOCKS5 动态代理 (-D)"
+        title={editingRuleId ? t("编辑端口转发规则", "Edit Port Forwarding Rule") : t("新增端口转发规则", "Add Port Forwarding Rule")}
+        subtitle={t(
+          "支持本地转发 (-L)、反向转发 (-R) 与 SOCKS5 动态代理 (-D)",
+          "Supports Local (-L), Remote (-R), and Dynamic SOCKS5 (-D) forwarding"
+        )}
       >
         <div className="space-y-3.5 text-[12.5px]">
           <div>
-            <label className="block text-[var(--text-secondary)] mb-1">规则名称</label>
+            <label className="block text-[var(--text-secondary)] mb-1">
+              {t("规则名称", "Rule Name")}
+            </label>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="例如：PostgreSQL 主库"
+              placeholder={t("例如：PostgreSQL 主库", "e.g., PostgreSQL Main")}
               className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
             />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[var(--text-secondary)] mb-1">服务类型</label>
+              <label className="block text-[var(--text-secondary)] mb-1">
+                {t("服务类型", "Service Type")}
+              </label>
               <select
                 value={service}
                 onChange={(e) => setService(e.target.value as ServiceKind)}
@@ -598,25 +672,29 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 <option value="redis">Redis</option>
                 <option value="neo4j_bolt">Neo4j Bolt</option>
                 <option value="neo4j_http">Neo4j Browser</option>
-                <option value="custom">自定义服务</option>
+                <option value="custom">{t("自定义服务", "Custom")}</option>
               </select>
             </div>
             <div>
-              <label className="block text-[var(--text-secondary)] mb-1">转发模式</label>
+              <label className="block text-[var(--text-secondary)] mb-1">
+                {t("转发模式", "Forward Mode")}
+              </label>
               <select
                 value={mode}
                 onChange={(e) => setMode(e.target.value as ForwardMode)}
                 className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none"
               >
-                <option value="local">-L 本地转发</option>
-                <option value="remote">-R 远程转发</option>
+                <option value="local">{t("-L 本地转发", "-L Local")}</option>
+                <option value="remote">{t("-R 远程转发", "-R Remote")}</option>
                 <option value="dynamic_socks5">-D SOCKS5</option>
               </select>
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[var(--text-secondary)] mb-1">本地端口</label>
+              <label className="block text-[var(--text-secondary)] mb-1">
+                {t("本地端口", "Local Port")}
+              </label>
               <input
                 value={localPort}
                 onChange={(e) => setLocalPort(e.target.value)}
@@ -624,7 +702,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[var(--text-secondary)] mb-1">远端端口</label>
+              <label className="block text-[var(--text-secondary)] mb-1">
+                {t("远端端口", "Remote Port")}
+              </label>
               <input
                 value={remotePort}
                 onChange={(e) => setRemotePort(e.target.value)}
@@ -632,17 +712,60 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               />
             </div>
           </div>
-          <div>
-            <label className="block text-[var(--text-secondary)] mb-1">
-              关联远端容器名（可选，用于按需自动唤醒）
+
+          {/* Two-level Cascading Container Picker (Group -> Container) */}
+          <div className="space-y-1.5">
+            <label className="block text-[var(--text-secondary)]">
+              {t("关联远端容器（可选，一级选小组 → 二级选容器）", "Linked Remote Container (optional: Group → Container)")}
             </label>
-            <input
-              value={linkedContainer}
-              onChange={(e) => setLinkedContainer(e.target.value)}
-              placeholder="例如：app-postgres"
-              className="w-full px-3 py-2 rounded-lg nordic-subtle font-mono outline-none"
-            />
+            {containerGroupNames.length > 0 ? (
+              <div className="grid grid-cols-2 gap-2.5">
+                <select
+                  value={selectedContainerGroup}
+                  onChange={(e) => {
+                    const nextGrp = e.target.value;
+                    setSelectedContainerGroup(nextGrp);
+                    if (!nextGrp) {
+                      setLinkedContainer("");
+                    } else {
+                      const list = groupedContainers.get(nextGrp) ?? [];
+                      setLinkedContainer(list[0]?.name ?? "");
+                    }
+                  }}
+                  className="w-full px-2.5 py-2 rounded-lg nordic-subtle outline-none cursor-pointer"
+                >
+                  <option value="">{t("不绑定容器", "None (unbound)")}</option>
+                  {containerGroupNames.map((g) => (
+                    <option key={g} value={g}>
+                      {g} ({groupedContainers.get(g)?.length ?? 0})
+                    </option>
+                  ))}
+                </select>
+                <select
+                  disabled={!selectedContainerGroup}
+                  value={linkedContainer}
+                  onChange={(e) => setLinkedContainer(e.target.value)}
+                  className="w-full px-2.5 py-2 rounded-lg nordic-subtle font-mono outline-none disabled:opacity-50 cursor-pointer"
+                >
+                  <option value="">{t("选择具体容器...", "Select container...")}</option>
+                  {(groupedContainers.get(selectedContainerGroup) ?? []).map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.state === "running" ? "● " : "○ "}
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <input
+                value={linkedContainer}
+                onChange={(e) => setLinkedContainer(e.target.value)}
+                placeholder={t("例如：app-postgres", "e.g., app-postgres")}
+                className="w-full px-3 py-2 rounded-lg nordic-subtle font-mono outline-none"
+              />
+            )}
           </div>
+
           <label className="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
@@ -650,51 +773,20 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               onChange={(e) => setAutoWake(e.target.checked)}
               className="rounded"
             />
-            <span>启动隧道时自动唤醒已停止的关联容器</span>
+            <span>{t("启动隧道时自动唤醒已停止的关联容器", "Auto-wake stopped linked container on start")}</span>
           </label>
-          {localServiceGroups.length > 0 && (
-            <div className="space-y-1.5">
-              <label className="block text-[var(--text-secondary)]">
-                {t("联动启动的本地服务组（可选）", "Also Start Local Service Groups (Optional)")}
-              </label>
-              <div className="flex flex-wrap gap-1.5">
-                {localServiceGroups.map((grp) => {
-                  const checked = presetLocalGroups.includes(grp);
-                  return (
-                    <button
-                      key={grp}
-                      type="button"
-                      onClick={() =>
-                        setPresetLocalGroups((prev) =>
-                          checked ? prev.filter((g) => g !== grp) : [...prev, grp]
-                        )
-                      }
-                      className={`px-2.5 py-1 rounded-full text-[11.5px] border transition cursor-pointer ${
-                        checked
-                          ? "bg-emerald-500/12 border-emerald-500/40 text-emerald-600 font-medium"
-                          : "nordic-subtle border-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)]"
-                      }`}
-                    >
-                      {checked ? "✓ " : "+ "}
-                      {grp}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
           <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
             <button
               onClick={() => setRuleModalOpen(false)}
               className="px-3.5 py-1.5 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
             >
-              取消
+              {t("取消", "Cancel")}
             </button>
             <button
               onClick={submitRule}
               className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
             >
-              保存规则
+              {t("保存规则", "Save Rule")}
             </button>
           </div>
         </div>
