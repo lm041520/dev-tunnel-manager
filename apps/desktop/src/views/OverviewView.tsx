@@ -101,6 +101,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [localPort, setLocalPort] = useState("5432");
   const [remotePort, setRemotePort] = useState("5432");
   const [selectedContainerGroup, setSelectedContainerGroup] = useState("");
+  const [hoveredContainerGroup, setHoveredContainerGroup] = useState("");
   const [containerTreeOpen, setContainerTreeOpen] = useState(false);
   const [linkedContainer, setLinkedContainer] = useState("");
   const [autoWake, setAutoWake] = useState(true);
@@ -129,6 +130,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     setLocalPort("5432");
     setRemotePort("5432");
     setSelectedContainerGroup("");
+    setHoveredContainerGroup("");
     setContainerTreeOpen(false);
     setLinkedContainer("");
     setAutoWake(true);
@@ -150,8 +152,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
         ? containerGroupOverrides[found.name] || found.project?.trim() || "独立容器"
         : "";
       setSelectedContainerGroup(grp);
+      setHoveredContainerGroup(grp);
     } else {
       setSelectedContainerGroup("");
+      setHoveredContainerGroup("");
     }
     setContainerTreeOpen(false);
     setAutoWake(rule.auto_wake_container);
@@ -756,104 +760,120 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 </button>
 
                 {containerTreeOpen && (
-                  <div className="mt-1.5 rounded-xl bg-white dark:bg-[#181c26] border border-[var(--border-strong)] shadow-xl overflow-hidden grid grid-cols-[1fr_1.25fr] min-h-[160px] max-h-[220px]">
-                    {/* Left Column: Container Groups (hover to preview right column) */}
-                    <div className="border-r border-[var(--border)] p-1.5 overflow-y-auto space-y-0.5 bg-zinc-50/70 dark:bg-white/[0.02]">
-                      <button
-                        type="button"
-                        onMouseEnter={() => setSelectedContainerGroup("")}
-                        onClick={() => {
-                          setLinkedContainer("");
-                          setSelectedContainerGroup("");
-                          setContainerTreeOpen(false);
-                        }}
-                        className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] transition cursor-pointer ${
-                          !linkedContainer
-                            ? "bg-[var(--accent)]/12 text-[var(--accent)] font-medium"
-                            : "text-[var(--text-secondary)] hover:bg-[var(--hover)]"
-                        }`}
-                      >
-                        {t("不绑定容器", "None (unbound)")}
-                      </button>
+                  <>
+                    <div
+                      className="fixed inset-0 z-40"
+                      onClick={() => setContainerTreeOpen(false)}
+                    />
+                    <div className="absolute left-0 right-0 bottom-full mb-1.5 z-50 rounded-xl bg-white dark:bg-[#181c26] border border-[var(--border-strong)] shadow-2xl overflow-hidden grid grid-cols-[1fr_1.25fr] h-[204px]">
+                      {/* Left Column: Container Groups (hover to preview right column without mutating selected label) */}
+                      <div className="border-r border-[var(--border)] p-1.5 overflow-y-auto space-y-0.5 bg-zinc-50/80 dark:bg-white/[0.02]">
+                        <button
+                          type="button"
+                          onMouseEnter={() => setHoveredContainerGroup("")}
+                          onClick={() => {
+                            setLinkedContainer("");
+                            setSelectedContainerGroup("");
+                            setHoveredContainerGroup("");
+                            setContainerTreeOpen(false);
+                          }}
+                          className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[12px] transition cursor-pointer ${
+                            !linkedContainer
+                              ? "bg-[var(--accent)]/12 text-[var(--accent)] font-medium"
+                              : "text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+                          }`}
+                        >
+                          {t("不绑定容器", "None (unbound)")}
+                        </button>
 
-                      {containerGroupNames.map((g) => {
-                        const list = groupedContainers.get(g) ?? [];
-                        const active = (selectedContainerGroup || containerGroupNames[0]) === g;
-                        return (
-                          <button
-                            key={g}
-                            type="button"
-                            onMouseEnter={() => setSelectedContainerGroup(g)}
-                            onClick={() => setSelectedContainerGroup(g)}
-                            className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] transition cursor-pointer ${
-                              active
-                                ? "bg-[var(--accent)]/12 text-[var(--accent)] font-medium"
-                                : "text-[var(--text-primary)] hover:bg-[var(--hover)]"
-                            }`}
-                          >
-                            <span className="flex items-center gap-1.5 truncate">
-                              <FolderGit2 className="w-3.5 h-3.5 shrink-0" />
-                              <span className="truncate">{g}</span>
-                            </span>
-                            <span className="flex items-center gap-0.5 shrink-0 text-[10.5px] opacity-70">
-                              <span className="font-mono">{list.length}</span>
-                              <ChevronRight className="w-3 h-3" />
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Right Column: Containers in Hovered Group */}
-                    <div className="p-1.5 overflow-y-auto space-y-0.5">
-                      {(() => {
-                        const activeGrp = selectedContainerGroup || containerGroupNames[0] || "";
-                        const list = groupedContainers.get(activeGrp) ?? [];
-                        if (list.length === 0) {
-                          return (
-                            <div className="h-full flex items-center justify-center text-[11.5px] text-[var(--text-muted)] px-3 text-center">
-                              {t("悬停左侧小组选择容器", "Hover a group on the left")}
-                            </div>
-                          );
-                        }
-                        return list.map((c) => {
-                          const isSel = linkedContainer === c.name;
+                        {containerGroupNames.map((g) => {
+                          const list = groupedContainers.get(g) ?? [];
+                          const previewGrp =
+                            hoveredContainerGroup ||
+                            selectedContainerGroup ||
+                            containerGroupNames[0];
+                          const active = previewGrp === g;
                           return (
                             <button
-                              key={c.id}
+                              key={g}
                               type="button"
-                              onClick={() => {
-                                setSelectedContainerGroup(activeGrp);
-                                setLinkedContainer(c.name);
-                                setContainerTreeOpen(false);
-                              }}
-                              className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg font-mono text-[11.5px] transition cursor-pointer ${
-                                isSel
-                                  ? "bg-[var(--accent)]/12 text-[var(--accent)] font-semibold"
-                                  : "text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+                              onMouseEnter={() => setHoveredContainerGroup(g)}
+                              onClick={() => setHoveredContainerGroup(g)}
+                              className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] transition cursor-pointer ${
+                                active
+                                  ? "bg-[var(--accent)]/12 text-[var(--accent)] font-medium"
+                                  : "text-[var(--text-primary)] hover:bg-[var(--hover)]"
                               }`}
                             >
                               <span className="flex items-center gap-1.5 truncate">
-                                <span
-                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                                    c.state === "running"
-                                      ? "bg-emerald-500"
-                                      : "bg-zinc-400"
-                                  }`}
-                                />
-                                <span className="truncate">{c.name}</span>
+                                <FolderGit2 className="w-3.5 h-3.5 shrink-0" />
+                                <span className="truncate">{g}</span>
                               </span>
-                              <span className="text-[10px] text-[var(--text-muted)] shrink-0 ml-2">
-                                {c.state === "running"
-                                  ? t("运行中", "up")
-                                  : t("已停止", "off")}
+                              <span className="flex items-center gap-0.5 shrink-0 text-[10.5px] opacity-70">
+                                <span className="font-mono">{list.length}</span>
+                                <ChevronRight className="w-3 h-3" />
                               </span>
                             </button>
                           );
-                        });
-                      })()}
+                        })}
+                      </div>
+
+                      {/* Right Column: Containers in Hovered Group */}
+                      <div className="p-1.5 overflow-y-auto space-y-0.5">
+                        {(() => {
+                          const activeGrp =
+                            hoveredContainerGroup ||
+                            selectedContainerGroup ||
+                            containerGroupNames[0] ||
+                            "";
+                          const list = groupedContainers.get(activeGrp) ?? [];
+                          if (list.length === 0) {
+                            return (
+                              <div className="h-full flex items-center justify-center text-[11.5px] text-[var(--text-muted)] px-3 text-center">
+                                {t("悬停左侧小组选择容器", "Hover a group on the left")}
+                              </div>
+                            );
+                          }
+                          return list.map((c) => {
+                            const isSel = linkedContainer === c.name;
+                            return (
+                              <button
+                                key={c.id}
+                                type="button"
+                                onClick={() => {
+                                  setSelectedContainerGroup(activeGrp);
+                                  setHoveredContainerGroup(activeGrp);
+                                  setLinkedContainer(c.name);
+                                  setContainerTreeOpen(false);
+                                }}
+                                className={`w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg font-mono text-[11.5px] transition cursor-pointer ${
+                                  isSel
+                                    ? "bg-[var(--accent)]/12 text-[var(--accent)] font-semibold"
+                                    : "text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+                                }`}
+                              >
+                                <span className="flex items-center gap-1.5 truncate">
+                                  <span
+                                    className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                      c.state === "running"
+                                        ? "bg-emerald-500"
+                                        : "bg-zinc-400"
+                                    }`}
+                                  />
+                                  <span className="truncate">{c.name}</span>
+                                </span>
+                                <span className="text-[10px] text-[var(--text-muted)] shrink-0 ml-2">
+                                  {c.state === "running"
+                                    ? t("运行中", "up")
+                                    : t("已停止", "off")}
+                                </span>
+                              </button>
+                            );
+                          });
+                        })()}
+                      </div>
                     </div>
-                  </div>
+                  </>
                 )}
               </div>
             ) : (

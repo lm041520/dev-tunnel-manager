@@ -132,7 +132,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const [draft, setDraft] = useState("");
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [mentionIdx, setMentionIdx] = useState(0);
-  const [hoveredMentionCat, setHoveredMentionCat] = useState<string>("");
+  const [cascaderPane, setCascaderPane] = useState<"left" | "right">("left");
+  const [cascaderLeftIdx, setCascaderLeftIdx] = useState(0);
+  const [cascaderRightIdx, setCascaderRightIdx] = useState(0);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [baseUrl, setBaseUrl] = useState(agentConfig.base_url);
@@ -215,6 +217,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
 
   useEffect(() => {
     setMentionIdx(0);
+    setCascaderPane("left");
+    setCascaderLeftIdx(0);
+    setCascaderRightIdx(0);
   }, [activeMentionMatch?.query]);
 
   const selectMention = (item: MentionItem) => {
@@ -503,27 +508,35 @@ export const AgentView: React.FC<AgentViewProps> = ({
         {activeMentionMatch &&
           (activeMentionMatch.query.length === 0 ? (
             mentionCategories.length > 0 && (
-              <div className="absolute left-0 right-0 bottom-full mb-2 z-30 bg-white dark:bg-[#181c26] border border-[var(--border-strong)] rounded-2xl shadow-2xl overflow-hidden grid grid-cols-[210px_1fr] max-h-[250px]">
-                {/* Left Column: Hover Categories */}
+              <div className="absolute left-0 right-0 bottom-full mb-2 z-30 bg-white dark:bg-[#181c26] border border-[var(--border-strong)] rounded-2xl shadow-2xl overflow-hidden grid grid-cols-[210px_1fr] h-[236px]">
+                {/* Left Column: Categories (fixed height prevents jitter; supports ↑↓→ + hover) */}
                 <div className="border-r border-[var(--border)] p-1.5 overflow-y-auto space-y-0.5 bg-zinc-50/80 dark:bg-white/[0.02]">
                   <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
-                    {t("悬停分类选择（或继续打字搜索）", "Hover category or type to search")}
+                    {t("↑↓←→ 选择 · 打字搜索", "↑↓←→ navigate · type to filter")}
                   </div>
-                  {mentionCategories.map((cat) => {
-                    const activeKey = hoveredMentionCat || mentionCategories[0]?.key;
-                    const isActive = activeKey === cat.key;
+                  {mentionCategories.map((cat, idx) => {
+                    const safeLeft = Math.min(cascaderLeftIdx, mentionCategories.length - 1);
+                    const isActive = safeLeft === idx;
                     return (
                       <button
                         key={cat.key}
                         type="button"
-                        onMouseEnter={() => setHoveredMentionCat(cat.key)}
+                        onMouseEnter={() => {
+                          setCascaderLeftIdx(idx);
+                          setCascaderPane("left");
+                          setCascaderRightIdx(0);
+                        }}
                         onMouseDown={(e) => {
                           e.preventDefault();
-                          setHoveredMentionCat(cat.key);
+                          setCascaderLeftIdx(idx);
+                          setCascaderPane("right");
+                          setCascaderRightIdx(0);
                         }}
                         className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl text-[12px] transition cursor-pointer ${
                           isActive
-                            ? "bg-[var(--accent)]/12 text-[var(--accent)] font-medium"
+                            ? cascaderPane === "left"
+                              ? "bg-[var(--accent)]/15 text-[var(--accent)] font-semibold"
+                              : "bg-[var(--accent)]/8 text-[var(--accent)] font-medium"
                             : "text-[var(--text-primary)] hover:bg-[var(--hover)]"
                         }`}
                       >
@@ -546,38 +559,50 @@ export const AgentView: React.FC<AgentViewProps> = ({
                   })}
                 </div>
 
-                {/* Right Column: Items in Hovered Category */}
+                {/* Right Column: Items in Active Category (supports ↑↓← + Enter + click) */}
                 <div className="p-1.5 overflow-y-auto space-y-0.5">
                   {(() => {
-                    const activeCat =
-                      mentionCategories.find(
-                        (c) => c.key === (hoveredMentionCat || mentionCategories[0]?.key)
-                      ) ?? mentionCategories[0];
-                    return (activeCat?.items ?? []).map((item) => (
-                      <button
-                        key={`${item.kind}-${item.label}`}
-                        type="button"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          selectMention(item);
-                        }}
-                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-[12px] text-[var(--text-primary)] hover:bg-[var(--accent)]/10 hover:text-[var(--accent)] transition cursor-pointer"
-                      >
-                        <span className="flex items-center gap-2 min-w-0">
-                          {item.kind === "container" ? (
-                            <Box className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
-                          ) : item.kind === "service" ? (
-                            <Cpu className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
-                          ) : (
-                            <Plug className="w-3.5 h-3.5 shrink-0 text-amber-500" />
-                          )}
-                          <span className="truncate font-mono">{item.label}</span>
-                        </span>
-                        <span className="font-mono text-[10.5px] text-[var(--text-muted)] shrink-0">
-                          {item.sub}
-                        </span>
-                      </button>
-                    ));
+                    const safeLeft = Math.min(cascaderLeftIdx, mentionCategories.length - 1);
+                    const activeCat = mentionCategories[safeLeft] ?? mentionCategories[0];
+                    const items = activeCat?.items ?? [];
+                    return items.map((item, idx) => {
+                      const isRightActive =
+                        cascaderPane === "right" &&
+                        Math.min(cascaderRightIdx, Math.max(0, items.length - 1)) === idx;
+                      return (
+                        <button
+                          key={`${item.kind}-${item.label}`}
+                          type="button"
+                          onMouseEnter={() => {
+                            setCascaderPane("right");
+                            setCascaderRightIdx(idx);
+                          }}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            selectMention(item);
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-[12px] transition cursor-pointer ${
+                            isRightActive
+                              ? "bg-[var(--accent)]/15 text-[var(--accent)] font-medium"
+                              : "text-[var(--text-primary)] hover:bg-[var(--hover)]"
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 min-w-0">
+                            {item.kind === "container" ? (
+                              <Box className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                            ) : item.kind === "service" ? (
+                              <Cpu className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
+                            ) : (
+                              <Plug className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                            )}
+                            <span className="truncate font-mono">{item.label}</span>
+                          </span>
+                          <span className="font-mono text-[10.5px] text-[var(--text-muted)] shrink-0">
+                            {item.sub}
+                          </span>
+                        </button>
+                      );
+                    });
                   })()}
                 </div>
               </div>
@@ -681,7 +706,62 @@ export const AgentView: React.FC<AgentViewProps> = ({
               onChange={(e) => setDraft(e.target.value)}
               onPaste={handlePaste}
               onKeyDown={(e) => {
-                if (activeMentionMatch && filteredMentions.length > 0) {
+                if (activeMentionMatch && activeMentionMatch.query.length === 0 && mentionCategories.length > 0) {
+                  const safeLeft = Math.min(cascaderLeftIdx, mentionCategories.length - 1);
+                  const rightItems = mentionCategories[safeLeft]?.items ?? [];
+                  if (e.key === "ArrowDown") {
+                    e.preventDefault();
+                    if (cascaderPane === "left") {
+                      setCascaderLeftIdx((safeLeft + 1) % mentionCategories.length);
+                      setCascaderRightIdx(0);
+                    } else if (rightItems.length > 0) {
+                      setCascaderRightIdx((cascaderRightIdx + 1) % rightItems.length);
+                    }
+                    return;
+                  }
+                  if (e.key === "ArrowUp") {
+                    e.preventDefault();
+                    if (cascaderPane === "left") {
+                      setCascaderLeftIdx((safeLeft - 1 + mentionCategories.length) % mentionCategories.length);
+                      setCascaderRightIdx(0);
+                    } else if (rightItems.length > 0) {
+                      setCascaderRightIdx((cascaderRightIdx - 1 + rightItems.length) % rightItems.length);
+                    }
+                    return;
+                  }
+                  if (e.key === "ArrowRight") {
+                    if (cascaderPane === "left" && rightItems.length > 0) {
+                      e.preventDefault();
+                      setCascaderPane("right");
+                      setCascaderRightIdx(0);
+                    }
+                    return;
+                  }
+                  if (e.key === "ArrowLeft") {
+                    if (cascaderPane === "right") {
+                      e.preventDefault();
+                      setCascaderPane("left");
+                    }
+                    return;
+                  }
+                  if (e.key === "Enter" || e.key === "Tab") {
+                    e.preventDefault();
+                    if (cascaderPane === "left" && rightItems.length > 0) {
+                      setCascaderPane("right");
+                      setCascaderRightIdx(0);
+                    } else if (rightItems.length > 0) {
+                      const target = rightItems[Math.min(cascaderRightIdx, rightItems.length - 1)];
+                      if (target) selectMention(target);
+                    }
+                    return;
+                  }
+                  if (e.key === "Escape") {
+                    e.preventDefault();
+                    setDraft((d) => d.replace(/@[^\s@]*$/, ""));
+                    return;
+                  }
+                }
+                if (activeMentionMatch && activeMentionMatch.query.length > 0 && filteredMentions.length > 0) {
                   if (e.key === "ArrowDown") {
                     e.preventDefault();
                     setMentionIdx((i) => (i + 1) % filteredMentions.length);

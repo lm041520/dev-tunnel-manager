@@ -282,6 +282,30 @@ fn main() {
                 if let Ok(img) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128.png")) {
                     let _ = win.set_icon(img);
                 }
+                #[cfg(windows)]
+                {
+                    #[link(name = "dwmapi")]
+                    extern "system" {
+                        fn DwmSetWindowAttribute(
+                            hwnd: *mut std::ffi::c_void,
+                            dw_attribute: u32,
+                            pv_attribute: *const std::ffi::c_void,
+                            cb_attribute: u32,
+                        ) -> i32;
+                    }
+                    if let Ok(hwnd) = win.hwnd() {
+                        const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
+                        const DWMWCP_ROUND: u32 = 2;
+                        unsafe {
+                            let _ = DwmSetWindowAttribute(
+                                hwnd.0 as *mut std::ffi::c_void,
+                                DWMWA_WINDOW_CORNER_PREFERENCE,
+                                &DWMWCP_ROUND as *const u32 as *const std::ffi::c_void,
+                                std::mem::size_of::<u32>() as u32,
+                            );
+                        }
+                    }
+                }
             }
             Ok(())
         })

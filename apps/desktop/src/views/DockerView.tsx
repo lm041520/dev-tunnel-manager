@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
   DndContext,
   DragOverlay,
@@ -64,8 +64,8 @@ interface SortableDockerGroupProps {
   allGroupNames: string[];
   groupOverrides: Record<string, string>;
   pendingOps: Record<string, DockerOp>;
-  dismissedOom: Record<string, string>;
-  onDismissOom: (containerName: string, status: string) => void;
+  dismissedOomIds: string[];
+  onDismissOom: (containerId: string) => void;
   onToggle: () => void;
   onDockerAction: (profileId: string, name: string, op: DockerOp) => void;
   onViewLogs: (profileId: string, name: string) => void;
@@ -87,7 +87,7 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
   allGroupNames,
   groupOverrides,
   pendingOps,
-  dismissedOom,
+  dismissedOomIds,
   onDismissOom,
   onToggle,
   onDockerAction,
@@ -247,7 +247,7 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
                         >
                           {formatShortImage(c.image)}
                         </span>
-                        {c.oom_killed && dismissedOom[c.name] !== c.status && (
+                        {c.oom_killed && !dismissedOomIds.includes(c.id) && (
                           <span className="inline-flex items-center gap-1 text-[11px] pl-2 pr-1 py-0.5 rounded-full bg-rose-500/15 text-rose-600 font-medium">
                             <AlertTriangle className="w-3 h-3" />
                             OOMKilled
@@ -255,7 +255,7 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onDismissOom(c.name, c.status);
+                                onDismissOom(c.id);
                               }}
                               title={t("忽略此历史 OOM 标记", "Dismiss historical OOM badge")}
                               className="ml-0.5 p-0.5 rounded-full hover:bg-rose-500/20 transition cursor-pointer"
@@ -375,19 +375,52 @@ export const DockerView: React.FC<DockerViewProps> = ({
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [pendingOps, setPendingOps] = useState<Record<string, DockerOp>>({});
 
-  const oomStorageKey = `dtm_dismissed_oom_${profileId ?? "default"}`;
-  const [dismissedOom, setDismissedOom] = useState<Record<string, string>>(() => {
+  const oomStorageKey = `dtm_dismissed_oom_ids_${profileId ?? "default"}`;
+  const [dismissedOomIds, setDismissedOomIds] = useState<string[]>(() => {
     try {
       const raw = localStorage.getItem(oomStorageKey);
-      return raw ? JSON.parse(raw) : {};
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
-      return {};
+      return [];
     }
   });
 
-  const handleDismissOom = (containerName: string, status: string) => {
-    setDismissedOom((prev) => {
-      const next = { ...prev, [containerName]: status };
+  // Reload dismissed IDs if profileId changes
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(oomStorageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setDismissedOomIds(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setDismissedOomIds([]);
+    }
+  }, [oomStorageKey]);
+
+  // If a dismissed container starts running again, clear its dismissal so any *future* OOM alerts again
+  useEffect(() => {
+    const runningIds = new Set(
+      containers.filter((c) => c.state === "running").map((c) => c.id)
+    );
+    if (runningIds.size === 0) return;
+    setDismissedOomIds((prev) => {
+      const next = prev.filter((id) => !runningIds.has(id));
+      if (next.length !== prev.length) {
+        try {
+          localStorage.setItem(oomStorageKey, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      }
+      return prev;
+    });
+  }, [containers, oomStorageKey]);
+
+  const handleDismissOom = (containerId: string) => {
+    setDismissedOomIds((prev) => {
+      if (prev.includes(containerId)) return prev;
+      const next = [...prev, containerId];
       try {
         localStorage.setItem(oomStorageKey, JSON.stringify(next));
       } catch {
@@ -578,7 +611,7 @@ export const DockerView: React.FC<DockerViewProps> = ({
                   allGroupNames={allGroupNames}
                   groupOverrides={groupOverrides}
                   pendingOps={pendingOps}
-                  dismissedOom={dismissedOom}
+                  dismissedOomIds={dismissedOomIds}
                   onDismissOom={handleDismissOom}
                   onToggle={() => toggleGroup(groupName)}
                   onDockerAction={handleDockerAction}
