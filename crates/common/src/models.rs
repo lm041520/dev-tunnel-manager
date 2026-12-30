@@ -78,6 +78,8 @@ impl ServerMetrics {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContainerInfo {
+    #[serde(default)]
+    pub profile_id: String,
     pub id: String,
     pub name: String,
     pub image: String,
@@ -148,6 +150,10 @@ pub struct SyncProgress {
 pub struct LocalSnapshotInfo {
     pub id: String,
     pub profile_id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
     pub created_at: DateTime<Utc>,
     pub size_bytes: u64,
     pub databases: Vec<String>,

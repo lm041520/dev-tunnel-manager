@@ -20,6 +20,8 @@ import {
   Box,
   Cpu,
   Plug,
+  ChevronRight,
+  FolderGit2,
 } from "lucide-react";
 import type {
   AgentChatMessage,
@@ -41,6 +43,7 @@ interface AgentViewProps {
   busy: boolean;
   activeProfileId?: string;
   containers: ContainerInfo[];
+  containerGroupOverrides?: Record<string, string>;
   localServices: LocalServiceConfig[];
   tunnels: TunnelRule[];
   onSend: (profileId: string | undefined, message: string, images?: string[]) => void;
@@ -112,6 +115,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
   busy,
   activeProfileId,
   containers,
+  containerGroupOverrides = {},
   localServices,
   tunnels,
   onSend,
@@ -128,6 +132,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const [draft, setDraft] = useState("");
   const [attachedImages, setAttachedImages] = useState<string[]>([]);
   const [mentionIdx, setMentionIdx] = useState(0);
+  const [hoveredMentionCat, setHoveredMentionCat] = useState<string>("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [baseUrl, setBaseUrl] = useState(agentConfig.base_url);
@@ -138,34 +143,61 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const allMentions = useMemo<MentionItem[]>(() => {
-    const list: MentionItem[] = [];
+  const mentionCategories = useMemo(() => {
+    const cats: { key: string; label: string; kind: "container" | "service" | "tunnel"; items: MentionItem[] }[] = [];
+    const byGroup = new Map<string, MentionItem[]>();
     for (const c of containers) {
-      list.push({
+      const grp = containerGroupOverrides[c.name] || c.project?.trim() || t("独立容器", "Standalone");
+      const arr = byGroup.get(grp) ?? [];
+      arr.push({
         kind: "container",
         label: c.name,
-        sub: `${c.state === "running" ? t("运行中", "running") : t("已停止", "stopped")} · ${c.project || "docker"}`,
+        sub: c.state === "running" ? t("运行中", "running") : t("已停止", "stopped"),
         insertText: `@${c.name} `,
       });
+      byGroup.set(grp, arr);
     }
-    for (const s of localServices) {
-      list.push({
+    for (const [grp, items] of byGroup.entries()) {
+      cats.push({
+        key: `docker:${grp}`,
+        label: `${t("容器", "Docker")} · ${grp}`,
+        kind: "container",
+        items,
+      });
+    }
+    if (localServices.length > 0) {
+      cats.push({
+        key: "local",
+        label: t("本地服务", "Local Services"),
         kind: "service",
-        label: s.name,
-        sub: `${t("本地服务", "local")}${s.port ? ` :${s.port}` : ""}`,
-        insertText: `@${s.name} `,
+        items: localServices.map((s) => ({
+          kind: "service",
+          label: s.name,
+          sub: s.port ? `:${s.port}` : s.group || t("本地", "local"),
+          insertText: `@${s.name} `,
+        })),
       });
     }
-    for (const r of tunnels) {
-      list.push({
+    if (tunnels.length > 0) {
+      cats.push({
+        key: "tunnels",
+        label: t("SSH 隧道", "SSH Tunnels"),
         kind: "tunnel",
-        label: r.name,
-        sub: `${t("隧道", "tunnel")} :${r.local_port}`,
-        insertText: `@${r.name} `,
+        items: tunnels.map((r) => ({
+          kind: "tunnel",
+          label: r.name,
+          sub: `:${r.local_port}`,
+          insertText: `@${r.name} `,
+        })),
       });
     }
-    return list;
-  }, [containers, localServices, tunnels, t]);
+    return cats;
+  }, [containers, containerGroupOverrides, localServices, tunnels, t]);
+
+  const allMentions = useMemo<MentionItem[]>(
+    () => mentionCategories.flatMap((c) => c.items),
+    [mentionCategories]
+  );
 
   // Detect active @mention query at the end of draft
   const activeMentionMatch = useMemo(() => {
@@ -468,42 +500,126 @@ export const AgentView: React.FC<AgentViewProps> = ({
 
       {/* Bottom Input with @ Mention Popover & Clipboard Screenshot Support */}
       <div className="relative shrink-0">
-        {activeMentionMatch && filteredMentions.length > 0 && (
-          <div className="absolute left-0 right-0 bottom-full mb-2 z-30 bg-white dark:bg-[#181c26] border border-[var(--border-strong)] rounded-2xl shadow-2xl p-1.5 max-h-[240px] overflow-y-auto">
-            <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
-              {t("提及容器 / 本地服务 / 隧道（↑↓ 选择，Enter 插入）", "Mention container / local service / tunnel")}
-            </div>
-            {filteredMentions.map((item, idx) => (
-              <button
-                key={`${item.kind}-${item.label}`}
-                type="button"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  selectMention(item);
-                }}
-                className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-[12px] transition cursor-pointer ${
-                  idx === mentionIdx
-                    ? "bg-[var(--accent)]/12 text-[var(--accent)] font-medium"
-                    : "hover:bg-[var(--hover)] text-[var(--text-primary)]"
-                }`}
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  {item.kind === "container" ? (
-                    <Box className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
-                  ) : item.kind === "service" ? (
-                    <Cpu className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
-                  ) : (
-                    <Plug className="w-3.5 h-3.5 shrink-0 text-amber-500" />
-                  )}
-                  <span className="truncate">{item.label}</span>
-                </span>
-                <span className="font-mono text-[10.5px] text-[var(--text-muted)] shrink-0">
-                  {item.sub}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
+        {activeMentionMatch &&
+          (activeMentionMatch.query.length === 0 ? (
+            mentionCategories.length > 0 && (
+              <div className="absolute left-0 right-0 bottom-full mb-2 z-30 bg-white dark:bg-[#181c26] border border-[var(--border-strong)] rounded-2xl shadow-2xl overflow-hidden grid grid-cols-[210px_1fr] max-h-[250px]">
+                {/* Left Column: Hover Categories */}
+                <div className="border-r border-[var(--border)] p-1.5 overflow-y-auto space-y-0.5 bg-zinc-50/80 dark:bg-white/[0.02]">
+                  <div className="px-2 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+                    {t("悬停分类选择（或继续打字搜索）", "Hover category or type to search")}
+                  </div>
+                  {mentionCategories.map((cat) => {
+                    const activeKey = hoveredMentionCat || mentionCategories[0]?.key;
+                    const isActive = activeKey === cat.key;
+                    return (
+                      <button
+                        key={cat.key}
+                        type="button"
+                        onMouseEnter={() => setHoveredMentionCat(cat.key)}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setHoveredMentionCat(cat.key);
+                        }}
+                        className={`w-full flex items-center justify-between gap-1.5 px-2.5 py-1.5 rounded-xl text-[12px] transition cursor-pointer ${
+                          isActive
+                            ? "bg-[var(--accent)]/12 text-[var(--accent)] font-medium"
+                            : "text-[var(--text-primary)] hover:bg-[var(--hover)]"
+                        }`}
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          {cat.kind === "container" ? (
+                            <FolderGit2 className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                          ) : cat.kind === "service" ? (
+                            <Cpu className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
+                          ) : (
+                            <Plug className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                          )}
+                          <span className="truncate">{cat.label}</span>
+                        </span>
+                        <span className="flex items-center gap-0.5 shrink-0 text-[10.5px] opacity-70">
+                          <span className="font-mono">{cat.items.length}</span>
+                          <ChevronRight className="w-3 h-3" />
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Right Column: Items in Hovered Category */}
+                <div className="p-1.5 overflow-y-auto space-y-0.5">
+                  {(() => {
+                    const activeCat =
+                      mentionCategories.find(
+                        (c) => c.key === (hoveredMentionCat || mentionCategories[0]?.key)
+                      ) ?? mentionCategories[0];
+                    return (activeCat?.items ?? []).map((item) => (
+                      <button
+                        key={`${item.kind}-${item.label}`}
+                        type="button"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          selectMention(item);
+                        }}
+                        className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-[12px] text-[var(--text-primary)] hover:bg-[var(--accent)]/10 hover:text-[var(--accent)] transition cursor-pointer"
+                      >
+                        <span className="flex items-center gap-2 min-w-0">
+                          {item.kind === "container" ? (
+                            <Box className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                          ) : item.kind === "service" ? (
+                            <Cpu className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
+                          ) : (
+                            <Plug className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                          )}
+                          <span className="truncate font-mono">{item.label}</span>
+                        </span>
+                        <span className="font-mono text-[10.5px] text-[var(--text-muted)] shrink-0">
+                          {item.sub}
+                        </span>
+                      </button>
+                    ));
+                  })()}
+                </div>
+              </div>
+            )
+          ) : (
+            filteredMentions.length > 0 && (
+              <div className="absolute left-0 right-0 bottom-full mb-2 z-30 bg-white dark:bg-[#181c26] border border-[var(--border-strong)] rounded-2xl shadow-2xl p-1.5 max-h-[240px] overflow-y-auto">
+                <div className="px-2.5 py-1 text-[10.5px] font-medium text-[var(--text-muted)]">
+                  {t("匹配结果（↑↓ 选择，Enter 插入）", "Matches (↑↓ select, Enter insert)")}
+                </div>
+                {filteredMentions.map((item, idx) => (
+                  <button
+                    key={`${item.kind}-${item.label}`}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      selectMention(item);
+                    }}
+                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-[12px] transition cursor-pointer ${
+                      idx === mentionIdx
+                        ? "bg-[var(--accent)]/12 text-[var(--accent)] font-medium"
+                        : "hover:bg-[var(--hover)] text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <span className="flex items-center gap-2 min-w-0">
+                      {item.kind === "container" ? (
+                        <Box className="w-3.5 h-3.5 shrink-0 text-emerald-500" />
+                      ) : item.kind === "service" ? (
+                        <Cpu className="w-3.5 h-3.5 shrink-0 text-indigo-500" />
+                      ) : (
+                        <Plug className="w-3.5 h-3.5 shrink-0 text-amber-500" />
+                      )}
+                      <span className="truncate font-mono">{item.label}</span>
+                    </span>
+                    <span className="font-mono text-[10.5px] text-[var(--text-muted)] shrink-0">
+                      {item.sub}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )
+          ))}
 
         <div className="nordic-card rounded-2xl p-2.5 space-y-2">
           {attachedImages.length > 0 && (

@@ -24,6 +24,8 @@ import {
   Power,
   Cpu,
   Languages,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import type {
   AgentConfig,
@@ -144,6 +146,8 @@ export const App: React.FC = () => {
     tail: number;
   } | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [deleteProfileConfirm, setDeleteProfileConfirm] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
@@ -173,6 +177,13 @@ export const App: React.FC = () => {
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
   }, [dark]);
+
+  // Clear per-server transient view caches whenever active server switches
+  useEffect(() => {
+    setDockerDisk(null);
+    setEnvReport(null);
+    if (!isDemoMode()) setQueryResult(null);
+  }, [selectedProfileId]);
 
   const fetchSnapshot = useCallback(async () => {
     try {
@@ -234,7 +245,18 @@ export const App: React.FC = () => {
             });
             break;
           case "containers_updated":
-            setSnapshot((prev) => ({ ...prev, containers: ev.containers }));
+            setSnapshot((prev) => ({
+              ...prev,
+              containers: [
+                ...prev.containers.filter(
+                  (c) => c.profile_id && c.profile_id !== ev.profile_id
+                ),
+                ...(ev.containers ?? []).map((c: any) => ({
+                  ...c,
+                  profile_id: c.profile_id || ev.profile_id,
+                })),
+              ],
+            }));
             break;
           case "diagnostic_log":
             setSnapshot((prev) => ({
@@ -349,8 +371,14 @@ export const App: React.FC = () => {
     [snapshot.metrics, activeProfile?.id]
   );
 
+  const activeContainers = useMemo(() => {
+    const pid = activeProfile?.id;
+    if (!pid) return [];
+    return snapshot.containers.filter((c) => c.profile_id === pid);
+  }, [snapshot.containers, activeProfile?.id]);
+
   const activeTunnelsCount = snapshot.tunnels.filter(
-    (t) => t.state.state === "connected"
+    (t) => t.profile_id === activeProfile?.id && t.state.state === "connected"
   ).length;
 
   const runningLocalCount = snapshot.local_services_runtime.filter(
@@ -376,14 +404,14 @@ export const App: React.FC = () => {
     const custom = pid ? snapshot.custom_container_groups[pid] ?? [] : [];
     const overrides = pid ? snapshot.container_group_overrides[pid] ?? {} : {};
     for (const g of custom) set.add(g);
-    for (const c of snapshot.containers) {
+    for (const c of activeContainers) {
       const grp = overrides[c.name] || c.project?.trim() || "独立容器";
       set.add(grp);
     }
     return Array.from(set);
   }, [
     activeProfile?.id,
-    snapshot.containers,
+    activeContainers,
     snapshot.custom_container_groups,
     snapshot.container_group_overrides,
   ]);
@@ -510,7 +538,7 @@ export const App: React.FC = () => {
 
   return (
     <I18nProvider lang={lang} setLang={handleToggleLang}>
-    <div className="h-screen w-screen rounded-[14px] overflow-hidden border border-[var(--border-strong)] ambient-canvas flex flex-col shadow-2xl">
+    <div className="h-screen w-screen overflow-hidden border border-[var(--border-strong)] ambient-canvas flex flex-col">
       {/* Custom Liquid Glass Titlebar */}
       <header
         data-tauri-drag-region
@@ -578,12 +606,51 @@ export const App: React.FC = () => {
           </select>
 
           <button
-            onClick={() => setProfileModalOpen(true)}
+            onClick={() => {
+              setEditingProfileId(null);
+              setSrvName("");
+              setSrvHost("");
+              setSrvUser("ubuntu");
+              setSrvPort("22");
+              setSrvKey("~/.ssh/id_rsa");
+              setProfileModalOpen(true);
+            }}
             title={t("新增服务器 Profile", "Add Server Profile")}
             className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
           >
             <Plus className="w-4 h-4" />
           </button>
+
+          {activeProfile && (
+            <>
+              <button
+                onClick={() => {
+                  setEditingProfileId(activeProfile.id);
+                  setSrvName(activeProfile.name);
+                  setSrvHost(activeProfile.host);
+                  setSrvUser(activeProfile.username);
+                  setSrvPort(String(activeProfile.ssh_port));
+                  setSrvKey(
+                    activeProfile.auth.type === "private_key"
+                      ? activeProfile.auth.path
+                      : ""
+                  );
+                  setProfileModalOpen(true);
+                }}
+                title={t("编辑当前服务器", "Edit current server")}
+                className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+              </button>
+              <button
+                onClick={() => setDeleteProfileConfirm(true)}
+                title={t("删除当前服务器", "Delete current server")}
+                className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </>
+          )}
 
           <button
             onClick={() => {
@@ -631,7 +698,7 @@ export const App: React.FC = () => {
               </div>
               {navItem("overview", t("总览与隧道", "Overview"), LayoutGrid, activeTunnelsCount)}
               {navItem("local", t("本地服务", "Local Services"), Cpu, runningLocalCount)}
-              {navItem("docker", t("容器与磁盘", "Containers"), Layers, snapshot.containers.length)}
+              {navItem("docker", t("容器与磁盘", "Containers"), Layers, activeContainers.length)}
               {navItem("diagnostics", t("诊断日志", "Diagnostics"), ListTree)}
             </div>
 
@@ -759,7 +826,7 @@ export const App: React.FC = () => {
               profile={activeProfile}
               metrics={activeMetrics}
               tunnels={snapshot.tunnels}
-              containers={snapshot.containers}
+              containers={activeContainers}
               containerGroupOverrides={
                 activeProfile
                   ? snapshot.container_group_overrides[activeProfile.id] ?? {}
@@ -930,7 +997,7 @@ export const App: React.FC = () => {
           {activeTab === "docker" && (
             <DockerView
               profileId={activeProfile?.id}
-              containers={snapshot.containers}
+              containers={activeContainers}
               customGroups={
                 activeProfile
                   ? snapshot.custom_container_groups[activeProfile.id] ?? []
@@ -1125,7 +1192,21 @@ export const App: React.FC = () => {
               onRollback={async (pid, snapId) => {
                 await callAction(
                   { type: "rollback_snapshot", profile_id: pid, snapshot_id: snapId },
-                  "本地快照回滚完成"
+                  t("本地快照回滚完成", "Snapshot restored")
+                );
+                fetchSnapshot();
+              }}
+              onRenameSnapshot={async (snapId, label) => {
+                await callAction(
+                  { type: "rename_local_snapshot", snapshot_id: snapId, label },
+                  t("已更新快照名称", "Snapshot renamed")
+                );
+                fetchSnapshot();
+              }}
+              onDeleteSnapshot={async (snapId) => {
+                await callAction(
+                  { type: "delete_local_snapshot", snapshot_id: snapId },
+                  t("已删除本地快照", "Snapshot deleted")
                 );
                 fetchSnapshot();
               }}
@@ -1192,7 +1273,12 @@ export const App: React.FC = () => {
               messages={snapshot.agent_messages}
               busy={snapshot.agent_busy}
               activeProfileId={activeProfile?.id}
-              containers={snapshot.containers}
+              containers={activeContainers}
+              containerGroupOverrides={
+                activeProfile
+                  ? snapshot.container_group_overrides[activeProfile.id] ?? {}
+                  : {}
+              }
               localServices={snapshot.config.local_services ?? []}
               tunnels={activeProfile?.tunnels ?? []}
               onSend={(pid, message, images) =>
@@ -1431,12 +1517,19 @@ export const App: React.FC = () => {
         onToast={(m) => showToast(m)}
       />
 
-      {/* Add Server Profile Modal */}
+      {/* Add / Edit Server Profile Modal */}
       <Modal
         open={profileModalOpen}
         onClose={() => setProfileModalOpen(false)}
-        title="新增服务器 Profile"
-        subtitle="支持私钥与系统 ssh-agent，凭据零明文落盘"
+        title={
+          editingProfileId
+            ? t("编辑服务器 Profile", "Edit Server Profile")
+            : t("新增服务器 Profile", "Add Server Profile")
+        }
+        subtitle={t(
+          "支持私钥与系统 ssh-agent，凭据零明文落盘",
+          "Supports private keys & ssh-agent; zero plaintext secrets"
+        )}
       >
         <div className="space-y-3 text-[12.5px]">
           <div>
@@ -1495,8 +1588,34 @@ export const App: React.FC = () => {
             <button
               onClick={async () => {
                 if (!srvHost.trim()) return;
-                const id = `srv-${Date.now()}`;
+                const existing = editingProfileId
+                  ? snapshot.config.profiles.find((p) => p.id === editingProfileId)
+                  : undefined;
+                const id = existing?.id ?? `srv-${Date.now()}`;
                 const profile: ServerProfile = {
+                  ...(existing ?? {
+                    tunnels: [],
+                    env_cloud_overrides: {},
+                    env_local_overrides: {},
+                    db: {
+                      pg_user: "postgres",
+                      pg_database: "postgres",
+                      pg_local_port: 5432,
+                      redis_local_port: 6379,
+                      redis_db: 0,
+                      neo4j_http_local_port: 7474,
+                      neo4j_user: "neo4j",
+                      neo4j_database: "neo4j",
+                    },
+                    sync: {
+                      local_pg_container: "local-postgres",
+                      remote_pg_container: "postgres",
+                      local_neo4j_container: "local-neo4j",
+                      remote_neo4j_container: "neo4j",
+                      daily_readonly_backup: false,
+                    },
+                    presets: [],
+                  }),
                   id,
                   name: srvName.trim() || srvHost.trim(),
                   host: srvHost.trim(),
@@ -1505,39 +1624,63 @@ export const App: React.FC = () => {
                   auth: srvKey.trim()
                     ? { type: "private_key", path: srvKey.trim() }
                     : { type: "ssh_agent" },
-                  tunnels: [],
-                  env_cloud_overrides: {},
-                  env_local_overrides: {},
-                  db: {
-                    pg_user: "postgres",
-                    pg_database: "postgres",
-                    pg_local_port: 5432,
-                    redis_local_port: 6379,
-                    redis_db: 0,
-                    neo4j_http_local_port: 7474,
-                    neo4j_user: "neo4j",
-                    neo4j_database: "neo4j",
-                  },
-                  sync: {
-                    local_pg_container: "local-postgres",
-                    remote_pg_container: "postgres",
-                    local_neo4j_container: "local-neo4j",
-                    remote_neo4j_container: "neo4j",
-                    daily_readonly_backup: false,
-                  },
-                  presets: [],
                 };
-                await callAction({ type: "upsert_profile", profile }, "已保存服务器配置");
+                await callAction(
+                  { type: "upsert_profile", profile },
+                  t("已保存服务器配置", "Server profile saved")
+                );
                 setSelectedProfileId(id);
+                setEditingProfileId(null);
                 setProfileModalOpen(false);
                 fetchSnapshot();
               }}
               className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
             >
-              保存服务器
+              {t("保存服务器", "Save Server")}
             </button>
           </div>
         </div>
+      </Modal>
+
+      {/* Delete Server Profile Confirmation Modal */}
+      <Modal
+        open={deleteProfileConfirm && !!activeProfile}
+        onClose={() => setDeleteProfileConfirm(false)}
+        title={t("删除服务器 Profile", "Delete Server Profile")}
+        widthClass="max-w-[400px]"
+      >
+        {activeProfile && (
+          <div className="space-y-4 text-[13px]">
+            <p className="text-[var(--text-secondary)]">
+              {t(
+                `确定删除服务器「${activeProfile.name} (${activeProfile.host})」吗？仅移除本地配置，不会影响远端服务器或容器。`,
+                `Delete server "${activeProfile.name} (${activeProfile.host})"? Only removes local config; remote server is untouched.`
+              )}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setDeleteProfileConfirm(false)}
+                className="px-3.5 py-1.5 rounded-lg nordic-subtle cursor-pointer"
+              >
+                {t("取消", "Cancel")}
+              </button>
+              <button
+                onClick={async () => {
+                  const delId = activeProfile.id;
+                  setDeleteProfileConfirm(false);
+                  await callAction(
+                    { type: "delete_profile", profile_id: delId },
+                    t("已删除服务器配置", "Server profile deleted")
+                  );
+                  fetchSnapshot();
+                }}
+                className="px-4 py-1.5 rounded-lg bg-rose-600 text-white font-medium hover:bg-rose-700 cursor-pointer"
+              >
+                {t("确认删除", "Delete")}
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
 
       {/* Spotlight Ctrl+K Quick Command Palette */}

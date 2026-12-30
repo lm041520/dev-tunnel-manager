@@ -63,6 +63,37 @@ impl SyncService {
     }
 
     /// Scans `paths.snapshots_dir` and returns structured snapshot metadata + total disk usage.
+    pub fn rename_snapshot(&self, snapshot_id: &str, label: &str) -> Result<()> {
+        if snapshot_id.contains("..") || snapshot_id.contains('/') || snapshot_id.contains('\\') {
+            bail!("非法快照 ID");
+        }
+        let manifest_path = self.paths.snapshots_dir.join(snapshot_id).join("manifest.json");
+        if !manifest_path.exists() {
+            bail!("未找到本地快照: {snapshot_id}");
+        }
+        let raw = std::fs::read_to_string(&manifest_path)?;
+        let mut info: LocalSnapshotInfo = serde_json::from_str(&raw)?;
+        let trimmed = label.trim();
+        info.label = if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        std::fs::write(&manifest_path, serde_json::to_string_pretty(&info)?)?;
+        Ok(())
+    }
+
+    pub fn delete_snapshot(&self, snapshot_id: &str) -> Result<()> {
+        if snapshot_id.contains("..") || snapshot_id.contains('/') || snapshot_id.contains('\\') {
+            bail!("非法快照 ID");
+        }
+        let dir = self.paths.snapshots_dir.join(snapshot_id);
+        if dir.is_dir() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        Ok(())
+    }
+
     pub fn snapshot_stats(&self) -> LocalSnapshotStats {
         let mut items = Vec::new();
         let mut total_bytes = 0u64;
@@ -275,7 +306,13 @@ impl SyncService {
                 {
                     Ok(_) => {
                         snap_dbs.push("postgres".to_string());
-                        write_snapshot_manifest(&snap_dir, &format!("snap_{run_id}_{}", profile.id), &profile.id, &snap_dbs)?;
+                        write_snapshot_manifest(
+                            &snap_dir,
+                            &format!("snap_{run_id}_{}", profile.id),
+                            &profile.id,
+                            &snap_dbs,
+                            Some("Pull 前自动备份"),
+                        )?;
                         enforce_snapshot_retention(&self.paths.snapshots_dir, MAX_RETAINED_SNAPSHOTS);
                     }
                     Err(err) => {
@@ -382,7 +419,13 @@ impl SyncService {
                         );
                         stream_remote_exec_to_file(&dedicated_ssh, &dump_cmd, &archive_file, cancel).await?;
                         snap_dbs.push("postgres".to_string());
-                        write_snapshot_manifest(&snap_dir, &format!("snap_{run_id}_{}", profile.id), &profile.id, &snap_dbs)?;
+                        write_snapshot_manifest(
+                            &snap_dir,
+                            &format!("snap_{run_id}_{}", profile.id),
+                            &profile.id,
+                            &snap_dbs,
+                            Some("云端只读备份"),
+                        )?;
                         enforce_snapshot_retention(&self.paths.snapshots_dir, MAX_RETAINED_SNAPSHOTS);
                         completed_dbs.push("PostgreSQL (只读归档)");
                     }
@@ -463,6 +506,7 @@ impl SyncService {
                                 &format!("snap_{run_id}_{}", profile.id),
                                 &profile.id,
                                 &snap_dbs,
+                                Some("云端只读备份"),
                             )?;
                             enforce_snapshot_retention(
                                 &self.paths.snapshots_dir,
@@ -821,10 +865,13 @@ fn write_snapshot_manifest(
     id: &str,
     profile_id: &str,
     databases: &[String],
+    source: Option<&str>,
 ) -> Result<()> {
     let info = LocalSnapshotInfo {
         id: id.to_string(),
         profile_id: profile_id.to_string(),
+        label: None,
+        source: source.map(|s| s.to_string()),
         created_at: Utc::now(),
         size_bytes: dir_size_bytes(snap_dir),
         databases: databases.to_vec(),

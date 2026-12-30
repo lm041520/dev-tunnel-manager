@@ -209,6 +209,7 @@ export interface ServerMetrics {
 }
 
 export interface ContainerInfo {
+  profile_id?: string;
   id: string;
   name: string;
   image: string;
@@ -243,6 +244,8 @@ export interface SyncProgress {
 export interface LocalSnapshotInfo {
   id: string;
   profile_id: string;
+  label?: string | null;
+  source?: string | null;
   created_at: string;
   size_bytes: number;
   databases: string[];

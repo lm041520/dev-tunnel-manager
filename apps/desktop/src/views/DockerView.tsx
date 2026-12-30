@@ -33,6 +33,7 @@ import {
   Trash2,
   GripVertical,
   Loader2,
+  X,
 } from "lucide-react";
 import type { ContainerInfo, DockerDiskUsage, DockerOp } from "../types";
 import { Modal } from "../components/Modal";
@@ -63,6 +64,8 @@ interface SortableDockerGroupProps {
   allGroupNames: string[];
   groupOverrides: Record<string, string>;
   pendingOps: Record<string, DockerOp>;
+  dismissedOom: Record<string, string>;
+  onDismissOom: (containerName: string, status: string) => void;
   onToggle: () => void;
   onDockerAction: (profileId: string, name: string, op: DockerOp) => void;
   onViewLogs: (profileId: string, name: string) => void;
@@ -84,6 +87,8 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
   allGroupNames,
   groupOverrides,
   pendingOps,
+  dismissedOom,
+  onDismissOom,
   onToggle,
   onDockerAction,
   onViewLogs,
@@ -242,10 +247,21 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
                         >
                           {formatShortImage(c.image)}
                         </span>
-                        {c.oom_killed && (
-                          <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full bg-rose-500/15 text-rose-600 font-medium">
+                        {c.oom_killed && dismissedOom[c.name] !== c.status && (
+                          <span className="inline-flex items-center gap-1 text-[11px] pl-2 pr-1 py-0.5 rounded-full bg-rose-500/15 text-rose-600 font-medium">
                             <AlertTriangle className="w-3 h-3" />
                             OOMKilled
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDismissOom(c.name, c.status);
+                              }}
+                              title={t("忽略此历史 OOM 标记", "Dismiss historical OOM badge")}
+                              className="ml-0.5 p-0.5 rounded-full hover:bg-rose-500/20 transition cursor-pointer"
+                            >
+                              <X className="w-2.5 h-2.5" />
+                            </button>
                           </span>
                         )}
                       </div>
@@ -358,6 +374,28 @@ export const DockerView: React.FC<DockerViewProps> = ({
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [pendingOps, setPendingOps] = useState<Record<string, DockerOp>>({});
+
+  const oomStorageKey = `dtm_dismissed_oom_${profileId ?? "default"}`;
+  const [dismissedOom, setDismissedOom] = useState<Record<string, string>>(() => {
+    try {
+      const raw = localStorage.getItem(oomStorageKey);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+
+  const handleDismissOom = (containerName: string, status: string) => {
+    setDismissedOom((prev) => {
+      const next = { ...prev, [containerName]: status };
+      try {
+        localStorage.setItem(oomStorageKey, JSON.stringify(next));
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const handleDockerAction = async (pid: string, name: string, op: DockerOp) => {
     setPendingOps((prev) => ({ ...prev, [name]: op }));
@@ -540,6 +578,8 @@ export const DockerView: React.FC<DockerViewProps> = ({
                   allGroupNames={allGroupNames}
                   groupOverrides={groupOverrides}
                   pendingOps={pendingOps}
+                  dismissedOom={dismissedOom}
+                  onDismissOom={handleDismissOom}
                   onToggle={() => toggleGroup(groupName)}
                   onDockerAction={handleDockerAction}
                   onViewLogs={onViewLogs}

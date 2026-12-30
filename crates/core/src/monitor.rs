@@ -78,6 +78,15 @@ impl MonitorService {
             .collect()
     }
 
+    pub async fn snapshot_containers_for(&self, profile_id: &str) -> Vec<ContainerInfo> {
+        self.states
+            .read()
+            .await
+            .get(profile_id)
+            .map(|s| s.latest_containers.clone())
+            .unwrap_or_default()
+    }
+
     /// Collects CPU, memory, swap, and root disk usage in a single lightweight SSH exec call.
     pub async fn collect_server_metrics(
         &self,
@@ -204,6 +213,9 @@ impl MonitorService {
             .await?;
 
         let mut containers = parse_docker_ps(&ps_out.stdout);
+        for c in &mut containers {
+            c.profile_id = profile.id.clone();
+        }
 
         if !containers.is_empty() {
             // Fetch OOMKilled, restart policy, memory limit, and Compose project label in one inspect call.
@@ -581,6 +593,7 @@ fn parse_docker_ps(stdout: &str) -> Vec<ContainerInfo> {
                 .unwrap_or_default();
 
             Some(ContainerInfo {
+                profile_id: String::new(),
                 id: parts[0].to_string(),
                 name: parts[1].to_string(),
                 image: parts[2].to_string(),

@@ -720,7 +720,12 @@ fn parse_ssh_config_str(content: &str) -> Vec<ServerProfile> {
         .into_iter()
         .filter_map(|h| {
             let host = h.hostname.unwrap_or_else(|| h.alias.clone());
-            if host.is_empty() || is_git_hosting_entry(&h.alias, &host, h.user.as_deref()) {
+            let looks_like_host =
+                host.contains('.') || host.contains(':') || host.eq_ignore_ascii_case("localhost");
+            if host.is_empty()
+                || !looks_like_host
+                || is_git_hosting_entry(&h.alias, &host, h.user.as_deref())
+            {
                 return None;
             }
             let auth = match h.identity_file {

@@ -283,6 +283,7 @@ export const DEMO_SNAPSHOT: FullSnapshot = {
   ],
   containers: [
     {
+      profile_id: "dev-cloud",
       id: "c1",
       name: "app-postgres",
       image: "postgres:18-alpine",
@@ -295,6 +296,7 @@ export const DEMO_SNAPSHOT: FullSnapshot = {
       project: "app-infra",
     },
     {
+      profile_id: "dev-cloud",
       id: "c2",
       name: "app-redis",
       image: "redis:7-alpine",
@@ -307,6 +309,7 @@ export const DEMO_SNAPSHOT: FullSnapshot = {
       project: "app-infra",
     },
     {
+      profile_id: "dev-cloud",
       id: "c3",
       name: "app-neo4j",
       image: "neo4j:5.26",
@@ -319,6 +322,7 @@ export const DEMO_SNAPSHOT: FullSnapshot = {
       project: "app-infra",
     },
     {
+      profile_id: "dev-cloud",
       id: "c4",
       name: "app-es",
       image: "docker.elastic.co/elasticsearch/elasticsearch:8.17.0",
@@ -328,6 +332,7 @@ export const DEMO_SNAPSHOT: FullSnapshot = {
       project: "app-infra",
     },
     {
+      profile_id: "dev-cloud",
       id: "c5",
       name: "analytics-worker",
       image: "app-analytics:latest",
@@ -337,6 +342,7 @@ export const DEMO_SNAPSHOT: FullSnapshot = {
       project: "analytics",
     },
     {
+      profile_id: "dev-cloud",
       id: "c6",
       name: "analytics-api",
       image: "app-analytics:latest",

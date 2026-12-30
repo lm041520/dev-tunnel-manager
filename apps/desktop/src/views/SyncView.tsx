@@ -19,6 +19,7 @@ import {
   Plus,
   Trash2,
   Database,
+  Pencil,
 } from "lucide-react";
 import type {
   CloudCheckpointInfo,
@@ -49,6 +50,8 @@ interface SyncViewProps {
   ) => void;
   onCancelSync: () => void;
   onRollback: (profileId: string, snapshotId: string) => void;
+  onRenameSnapshot: (snapshotId: string, label: string) => void;
+  onDeleteSnapshot: (snapshotId: string) => void;
   onSaveSyncConfig: (profile: ServerProfile) => void;
   onRefresh: () => void;
   onListCheckpoints: (profileId: string) => void;
@@ -73,6 +76,8 @@ export const SyncView: React.FC<SyncViewProps> = ({
   onStartSync,
   onCancelSync,
   onRollback,
+  onRenameSnapshot,
+  onDeleteSnapshot,
   onSaveSyncConfig,
   onRefresh,
   onListCheckpoints,
@@ -98,7 +103,13 @@ export const SyncView: React.FC<SyncViewProps> = ({
 
   const [confirmSync, setConfirmSync] = useState(false);
   const [rollbackId, setRollbackId] = useState<string | null>(null);
+  const [renameSnap, setRenameSnap] = useState<{ id: string; label: string } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+
+  const profileSnapshots = profile
+    ? snapshotStats.items.filter((s) => s.profile_id === profile.id)
+    : snapshotStats.items;
+  const profileSnapshotsBytes = profileSnapshots.reduce((sum, s) => sum + s.size_bytes, 0);
   const [localPg, setLocalPg] = useState("");
   const [remotePg, setRemotePg] = useState("");
   const [localNeo, setLocalNeo] = useState("");
@@ -535,10 +546,12 @@ export const SyncView: React.FC<SyncViewProps> = ({
       <div className="space-y-3">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
-            <h2 className="text-[14px] font-semibold">本地自动快照与回滚</h2>
+            <h2 className="text-[14px] font-semibold">
+              {t("本地自动快照与回滚", "Local Snapshots & Rollback")}
+            </h2>
             <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
-              {snapshotStats.snapshot_count}/{snapshotStats.max_retained} 份 ·{" "}
-              {formatBytes(snapshotStats.total_bytes)}
+              {profileSnapshots.length}/{snapshotStats.max_retained} {t("份", "saved")} ·{" "}
+              {formatBytes(profileSnapshotsBytes)}
             </span>
           </div>
           <button
@@ -546,17 +559,20 @@ export const SyncView: React.FC<SyncViewProps> = ({
             className="inline-flex items-center gap-1 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            刷新
+            {t("刷新", "Refresh")}
           </button>
         </div>
 
         <div className="nordic-card rounded-2xl overflow-hidden divide-y divide-[var(--border)]">
-          {snapshotStats.items.length === 0 ? (
+          {profileSnapshots.length === 0 ? (
             <div className="p-8 text-center text-[12.5px] text-[var(--text-muted)]">
-              暂无本地快照。执行 Pull 或只读备份时会自动保留最近 5 份可回滚快照。
+              {t(
+                "当前服务器暂无本地快照。执行 Pull 或只读备份时会自动保留最近 5 份可回滚快照。",
+                "No local snapshots for this server yet. Pull or Backup Only automatically saves up to 5 rolling snapshots."
+              )}
             </div>
           ) : (
-            snapshotStats.items.map((snap) => (
+            profileSnapshots.map((snap) => (
               <div
                 key={snap.id}
                 className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[var(--hover)]/60"
@@ -565,10 +581,14 @@ export const SyncView: React.FC<SyncViewProps> = ({
                   <Package className="w-4 h-4 text-[var(--accent)] shrink-0" />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="font-mono text-[12.5px] font-medium">{snap.id}</span>
-                      <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
-                        {snap.profile_id}
+                      <span className="text-[13px] font-semibold truncate">
+                        {snap.label || snap.id}
                       </span>
+                      {snap.source && (
+                        <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-600 font-medium">
+                          {snap.source}
+                        </span>
+                      )}
                       {snap.databases.map((d) => (
                         <span
                           key={d}
@@ -578,26 +598,90 @@ export const SyncView: React.FC<SyncViewProps> = ({
                         </span>
                       ))}
                     </div>
-                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5 font-mono">
                       {new Date(snap.created_at).toLocaleString("zh-CN")} ·{" "}
                       {formatBytes(snap.size_bytes)}
+                      {snap.label ? ` · ${snap.id}` : ""}
                     </div>
                   </div>
                 </div>
-                {profile && (
+                <div className="flex items-center gap-1 shrink-0">
                   <button
-                    onClick={() => setRollbackId(snap.id)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] text-amber-600 hover:bg-amber-500/10 transition cursor-pointer shrink-0"
+                    onClick={() =>
+                      setRenameSnap({ id: snap.id, label: snap.label ?? "" })
+                    }
+                    title={t("重命名快照", "Rename snapshot")}
+                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    回滚至本地
+                    <Pencil className="w-3.5 h-3.5" />
                   </button>
-                )}
+                  <button
+                    onClick={() => onDeleteSnapshot(snap.id)}
+                    title={t("删除本地快照", "Delete snapshot")}
+                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                  {profile && (
+                    <button
+                      onClick={() => setRollbackId(snap.id)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] text-amber-600 hover:bg-amber-500/10 transition cursor-pointer shrink-0"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      {t("回滚至本地", "Restore Local")}
+                    </button>
+                  )}
+                </div>
               </div>
             ))
           )}
         </div>
       </div>
+
+      {/* Rename Local Snapshot Modal */}
+      <Modal
+        open={!!renameSnap}
+        onClose={() => setRenameSnap(null)}
+        title={t("重命名本地快照", "Rename Local Snapshot")}
+        widthClass="max-w-[400px]"
+      >
+        {renameSnap && (
+          <div className="space-y-3 text-[12.5px]">
+            <input
+              autoFocus
+              value={renameSnap.label}
+              onChange={(e) =>
+                setRenameSnap({ ...renameSnap, label: e.target.value })
+              }
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  onRenameSnapshot(renameSnap.id, renameSnap.label);
+                  setRenameSnap(null);
+                }
+              }}
+              placeholder={t("例如：迁移前本地原库 / 反思实验备份", "e.g., Pre-migration baseline")}
+              className="w-full px-3 py-2 rounded-lg nordic-subtle outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
+            />
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setRenameSnap(null)}
+                className="px-3.5 py-1.5 rounded-lg nordic-subtle cursor-pointer"
+              >
+                {t("取消", "Cancel")}
+              </button>
+              <button
+                onClick={() => {
+                  onRenameSnapshot(renameSnap.id, renameSnap.label);
+                  setRenameSnap(null);
+                }}
+                className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
+              >
+                {t("保存名称", "Save")}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
         </div>
       )}
 

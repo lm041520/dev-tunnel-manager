@@ -203,6 +203,15 @@ pub enum IpcRequest {
         profile_id: String,
         snapshot_id: String,
     },
+    /// Updates the display label of a local snapshot.
+    RenameLocalSnapshot {
+        snapshot_id: String,
+        label: String,
+    },
+    /// Deletes a local snapshot directory from disk.
+    DeleteLocalSnapshot {
+        snapshot_id: String,
+    },
     /// Saves OpenAI-compatible Ops Agent config (API key stored exclusively in OS `keyring`).
     SaveAgentConfig {
         config: AgentConfig,

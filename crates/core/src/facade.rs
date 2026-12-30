@@ -531,7 +531,7 @@ impl CoreFacade {
                     if let Some(cname) = &rule.linked_container {
                         let already_running = self
                             .monitor
-                            .snapshot_containers()
+                            .snapshot_containers_for(&profile_id)
                             .await
                             .iter()
                             .any(|c| &c.name == cname && c.state == "running");
@@ -645,7 +645,7 @@ impl CoreFacade {
                     };
                     let running_now: Vec<String> = self
                         .monitor
-                        .snapshot_containers()
+                        .snapshot_containers_for(&profile_id)
                         .await
                         .into_iter()
                         .filter(|c| c.state == "running")
@@ -838,7 +838,10 @@ impl CoreFacade {
                         .unwrap_or_default();
                     let overrides = all_overrides.get(&profile_id);
 
-                    let mut current_containers = self.monitor.snapshot_containers().await;
+                    let mut current_containers = self
+                        .monitor
+                        .snapshot_containers_for(&profile_id)
+                        .await;
                     if current_containers.is_empty() {
                         if let Ok(list) = self
                             .monitor
@@ -1738,6 +1741,22 @@ impl CoreFacade {
                             .await;
                         IpcResponse::Ok
                     }
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::RenameLocalSnapshot { snapshot_id, label } => {
+                match self.sync.rename_snapshot(&snapshot_id, &label) {
+                    Ok(()) => IpcResponse::Ok,
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::DeleteLocalSnapshot { snapshot_id } => {
+                match self.sync.delete_snapshot(&snapshot_id) {
+                    Ok(()) => IpcResponse::Ok,
                     Err(err) => IpcResponse::Error {
                         message: format!("{err:#}"),
                     },

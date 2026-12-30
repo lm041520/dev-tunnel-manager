@@ -101,6 +101,37 @@ export const TerminalDrawer: React.FC<TerminalDrawerProps> = ({
       term.focus();
     }
 
+    // Smart Ctrl+C / Ctrl+V: copy when text is selected, send ^C (SIGINT) when nothing selected.
+    term.attachCustomKeyEventHandler((ev) => {
+      if (ev.type !== "keydown") return true;
+      const key = ev.key.toLowerCase();
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && key === "c") {
+        if (term.hasSelection()) {
+          const text = term.getSelection();
+          if (text) {
+            navigator.clipboard.writeText(text).catch(() => {});
+            onToast("已复制选中内容");
+          }
+          term.clearSelection();
+          return false;
+        }
+        return true; // No selection -> let xterm send ^C (SIGINT)
+      }
+      if ((ev.ctrlKey || ev.metaKey) && !ev.altKey && key === "v") {
+        navigator.clipboard
+          .readText()
+          .then((clip) => {
+            const sid = sessionIdRef.current;
+            if (sid && clip) {
+              terminalWriteFast(sid, bytesToBase64(encoder.encode(clip)));
+            }
+          })
+          .catch(() => {});
+        return false;
+      }
+      return true;
+    });
+
     setStatus("connecting");
     term.writeln(
       `\x1b[38;5;105m● 正在通过复用 SSH 通道连接 ${profile.username}@${profile.host}:${profile.ssh_port} ...\x1b[0m`
