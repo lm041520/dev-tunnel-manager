@@ -38,6 +38,7 @@ import {
 } from "lucide-react";
 import type { LocalServiceConfig, LocalServiceRuntimeStatus } from "../types";
 import { SpotlightCard } from "../components/SpotlightCard";
+import { useI18n } from "../lib/i18n";
 import { Modal } from "../components/Modal";
 import { formatUptime } from "../lib/format";
 
@@ -63,39 +64,42 @@ function classifyLogColor(line: string): string {
   return "text-[var(--text-secondary)]";
 }
 
-function renderStatusPill(rt?: LocalServiceRuntimeStatus) {
+function renderStatusPill(
+  rt: LocalServiceRuntimeStatus | undefined,
+  t: (zh: string, en: string) => string
+) {
   const st = rt?.state.state ?? "stopped";
   if (st === "running") {
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-emerald-500/12 text-emerald-600 font-medium shrink-0">
-        ● 运行中{rt?.port_ready ? " · 端口活" : ""}
+        ● {t("运行中", "Running")}{rt?.port_ready ? t(" · 端口活", " · Port OK") : ""}
       </span>
     );
   }
   if (st === "starting") {
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-amber-500/12 text-amber-600 font-medium shrink-0">
-        ● 启动中...
+        ● {t("启动中...", "Starting...")}
       </span>
     );
   }
   if (st === "exited" && rt?.state.state === "exited") {
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-rose-500/12 text-rose-600 shrink-0">
-        ● 已退出 ({rt.state.code ?? "?"})
+        ● {t("已退出", "Exited")} ({rt.state.code ?? "?"})
       </span>
     );
   }
   if (st === "error") {
     return (
       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-rose-500/12 text-rose-600 shrink-0">
-        ● 异常
+        ● {t("异常", "Error")}
       </span>
     );
   }
   return (
     <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] bg-[var(--subtle)] text-[var(--text-muted)] shrink-0">
-      ● 已停止
+      ● {t("已停止", "Stopped")}
     </span>
   );
 }
@@ -121,6 +125,7 @@ const SortableServiceCard: React.FC<SortableServiceCardProps> = ({
   onEdit,
   onDelete,
 }) => {
+  const { t } = useI18n();
   const {
     attributes,
     listeners,
@@ -173,7 +178,7 @@ const SortableServiceCard: React.FC<SortableServiceCardProps> = ({
                 </span>
               )}
             </div>
-            {renderStatusPill(rt)}
+            {renderStatusPill(rt, t)}
           </div>
 
           <div
@@ -202,12 +207,12 @@ const SortableServiceCard: React.FC<SortableServiceCardProps> = ({
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-rose-500/10 text-rose-600 hover:bg-rose-500/20 font-medium transition cursor-pointer"
                 >
                   <Square className="w-3 h-3 fill-current" />
-                  停止
+                  {t("停止", "Stop")}
                 </button>
                 <button
                   onClick={onRestart}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] transition cursor-pointer"
-                  title="重启服务"
+                  title={t("重启服务", "Restart")}
                 >
                   <RotateCw className="w-3 h-3" />
                 </button>
@@ -218,7 +223,7 @@ const SortableServiceCard: React.FC<SortableServiceCardProps> = ({
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-500/12 text-emerald-600 hover:bg-emerald-500/20 font-medium transition cursor-pointer"
               >
                 <Play className="w-3 h-3 fill-current" />
-                启动
+                {t("启动", "Start")}
               </button>
             )}
             <button
@@ -226,7 +231,7 @@ const SortableServiceCard: React.FC<SortableServiceCardProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] transition cursor-pointer"
             >
               <FileText className="w-3 h-3" />
-              日志
+              {t("日志", "Logs")}
             </button>
           </div>
 
@@ -284,6 +289,7 @@ const SortableServiceGroup: React.FC<SortableServiceGroupProps> = ({
   onEditService,
   onDeleteService,
 }) => {
+  const { t } = useI18n();
   const {
     attributes,
     listeners,
@@ -334,7 +340,7 @@ const SortableServiceGroup: React.FC<SortableServiceGroupProps> = ({
             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-emerald-500/12 text-emerald-600 hover:bg-emerald-500/20 transition cursor-pointer"
           >
             <Play className="w-3 h-3 fill-current" />
-            启动全组
+            {t("启动全组", "Start Group")}
           </button>
           {groupRunning > 0 && (
             <button
@@ -342,7 +348,7 @@ const SortableServiceGroup: React.FC<SortableServiceGroupProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
             >
               <Square className="w-3 h-3 fill-current" />
-              停止全组
+              {t("停止全组", "Stop Group")}
             </button>
           )}
         </div>
@@ -405,6 +411,7 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
   onFetchLogs,
   onClearLogs,
 }) => {
+  const { t } = useI18n();
   const [modalOpen, setModalOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState("");
@@ -610,9 +617,11 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <h1 className="text-[19px] font-semibold tracking-tight">本地服务托管</h1>
+          <h1 className="text-[19px] font-semibold tracking-tight">
+            {t("本地服务托管", "Local Services")}
+          </h1>
           <span className="font-mono text-[11.5px] px-2 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--text-secondary)]">
-            {runningCount} / {services.length} 运行中
+            {runningCount} / {services.length} {t("运行中", "running")}
           </span>
         </div>
         <div className="flex items-center gap-2">
@@ -621,7 +630,7 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            新增服务
+            {t("新增服务", "Add Service")}
           </button>
           {runningCount > 0 && (
             <button
@@ -629,7 +638,7 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
               className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
             >
               <Power className="w-3.5 h-3.5" />
-              停止全部
+              {t("停止全部", "Stop All")}
             </button>
           )}
         </div>
@@ -707,7 +716,7 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                       </span>
                     )}
                   </div>
-                  {renderStatusPill(runtimeMap.get(activeCardOverlay.id))}
+                  {renderStatusPill(runtimeMap.get(activeCardOverlay.id), t)}
                 </div>
                 <div className="font-mono text-[11.5px] text-[var(--text-secondary)] truncate">
                   {activeCardOverlay.command}

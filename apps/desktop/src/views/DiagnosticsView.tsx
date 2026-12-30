@@ -2,12 +2,14 @@ import React, { useState } from "react";
 import { Search } from "lucide-react";
 import type { DiagnosticLogEntry } from "../types";
 import { formatTime } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 
 interface DiagnosticsViewProps {
   logs: DiagnosticLogEntry[];
 }
 
 export const DiagnosticsView: React.FC<DiagnosticsViewProps> = ({ logs }) => {
+  const { t } = useI18n();
   const [filter, setFilter] = useState("");
   const filtered = [...logs]
     .reverse()
@@ -22,9 +24,14 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = ({ logs }) => {
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <div>
-          <h1 className="text-[19px] font-semibold tracking-tight">实时诊断日志</h1>
+          <h1 className="text-[19px] font-semibold tracking-tight">
+            {t("实时诊断日志", "Live Diagnostics")}
+          </h1>
           <p className="text-[12.5px] text-[var(--text-secondary)] mt-0.5">
-            记录 SSH 建链、端口冲突、容器唤醒、数据同步与守护进程事件
+            {t(
+              "记录 SSH 建链、端口冲突、容器唤醒、数据同步与守护进程事件",
+              "SSH sessions, port conflicts, container wake-ups, sync jobs, and daemon events"
+            )}
           </p>
         </div>
         <div className="relative w-60">
@@ -32,7 +39,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = ({ logs }) => {
           <input
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            placeholder="过滤日志关键词..."
+            placeholder={t("过滤日志关键词...", "Filter logs...")}
             className="w-full pl-8 pr-3 py-1.5 rounded-lg nordic-card text-[12.5px] outline-none"
           />
         </div>
@@ -41,7 +48,7 @@ export const DiagnosticsView: React.FC<DiagnosticsViewProps> = ({ logs }) => {
       <div className="nordic-card rounded-2xl p-3 font-mono text-[12px] space-y-1.5 max-h-[520px] overflow-y-auto select-text">
         {filtered.length === 0 ? (
           <div className="py-10 text-center text-[var(--text-muted)] font-sans">
-            暂无匹配的诊断日志
+            {t("暂无匹配的诊断日志", "No matching diagnostic logs")}
           </div>
         ) : (
           filtered.map((entry, idx) => {

@@ -32,10 +32,12 @@ import {
   FolderPlus,
   Trash2,
   GripVertical,
+  Loader2,
 } from "lucide-react";
 import type { ContainerInfo, DockerDiskUsage, DockerOp } from "../types";
 import { Modal } from "../components/Modal";
 import { SpotlightCard } from "../components/SpotlightCard";
+import { useI18n } from "../lib/i18n";
 
 interface DockerViewProps {
   profileId?: string;
@@ -45,7 +47,7 @@ interface DockerViewProps {
   dockerDisk?: DockerDiskUsage | null;
   onQueryDisk: (profileId: string) => void;
   onPruneSafe: (profileId: string) => void;
-  onDockerAction: (profileId: string, name: string, op: DockerOp) => void;
+  onDockerAction: (profileId: string, name: string, op: DockerOp) => Promise<unknown> | void;
   onViewLogs: (profileId: string, name: string) => void;
   onCreateGroup: (profileId: string, groupName: string) => void;
   onDeleteGroup: (profileId: string, groupName: string) => void;
@@ -60,6 +62,7 @@ interface SortableDockerGroupProps {
   isCustomGroup: boolean;
   allGroupNames: string[];
   groupOverrides: Record<string, string>;
+  pendingOps: Record<string, DockerOp>;
   onToggle: () => void;
   onDockerAction: (profileId: string, name: string, op: DockerOp) => void;
   onViewLogs: (profileId: string, name: string) => void;
@@ -80,12 +83,14 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
   isCustomGroup,
   allGroupNames,
   groupOverrides,
+  pendingOps,
   onToggle,
   onDockerAction,
   onViewLogs,
   onDeleteGroup,
   onAssignGroup,
 }) => {
+  const { t } = useI18n();
   const {
     attributes,
     listeners,
@@ -135,7 +140,7 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
             <FolderGit2 className="w-4 h-4 text-[var(--accent)]" />
             <span>{groupName}</span>
             <span className="font-mono text-[11px] font-medium px-2 py-0.5 rounded-full bg-[var(--card-solid)] text-[var(--text-secondary)] border border-[var(--border)]">
-              {runningCount}/{items.length} 运行中
+              {runningCount}/{items.length} {t("运行中", "running")}
             </span>
           </button>
         </div>
@@ -146,26 +151,26 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
               <button
                 onClick={() => {
                   items
-                    .filter((c) => c.state !== "running")
+                    .filter((c) => c.state !== "running" && !pendingOps[c.name])
                     .forEach((c) => onDockerAction(profileId, c.name, "start"));
                 }}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-emerald-600 hover:bg-emerald-500/10 transition cursor-pointer"
               >
                 <Play className="w-3 h-3" />
-                启动整组
+                {t("启动整组", "Start Group")}
               </button>
             )}
             {runningCount > 0 && (
               <button
                 onClick={() => {
                   items
-                    .filter((c) => c.state === "running")
+                    .filter((c) => c.state === "running" && !pendingOps[c.name])
                     .forEach((c) => onDockerAction(profileId, c.name, "stop"));
                 }}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
               >
                 <Square className="w-3 h-3" />
-                停止整组
+                {t("停止整组", "Stop Group")}
               </button>
             )}
             {isCustomGroup && (
@@ -191,6 +196,7 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
           ) : (
             items.map((c) => {
               const running = c.state === "running";
+              const pending = pendingOps[c.name];
               const assigned = groupOverrides[c.name] ?? "";
               return (
                 <div
@@ -200,21 +206,36 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
                   <div className="flex items-center gap-3 min-w-0">
                     <Box
                       className={`w-4 h-4 shrink-0 ${
-                        running ? "text-emerald-500" : "text-[var(--text-muted)]"
+                        pending
+                          ? "text-amber-500"
+                          : running
+                            ? "text-emerald-500"
+                            : "text-[var(--text-muted)]"
                       }`}
                     />
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="text-[13.5px] font-semibold shrink-0">{c.name}</span>
-                        <span
-                          className={`text-[11px] px-2 py-0.5 rounded-full font-medium shrink-0 ${
-                            running
-                              ? "bg-emerald-500/12 text-emerald-600"
-                              : "bg-[var(--subtle)] text-[var(--text-muted)]"
-                          }`}
-                        >
-                          ● {running ? "运行中" : "已停止"}
-                        </span>
+                        {pending ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full font-medium shrink-0 bg-amber-500/12 text-amber-600">
+                            <Loader2 className="w-3 h-3 animate-spin" />
+                            {pending === "start"
+                              ? t("启动中…", "Starting…")
+                              : pending === "stop"
+                                ? t("停止中…", "Stopping…")
+                                : t("重启中…", "Restarting…")}
+                          </span>
+                        ) : (
+                          <span
+                            className={`text-[11px] px-2 py-0.5 rounded-full font-medium shrink-0 ${
+                              running
+                                ? "bg-emerald-500/12 text-emerald-600"
+                                : "bg-[var(--subtle)] text-[var(--text-muted)]"
+                            }`}
+                          >
+                            ● {running ? t("运行中", "Running") : t("已停止", "Stopped")}
+                          </span>
+                        )}
                         <span
                           title={c.image}
                           className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)] truncate max-w-[200px]"
@@ -230,7 +251,7 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
                       </div>
                       {running && c.mem_usage_mb != null && (
                         <div className="font-mono text-[11px] text-[var(--text-muted)] mt-0.5">
-                          CPU {(c.cpu_percent ?? 0).toFixed(1)}% · 内存{" "}
+                          CPU {(c.cpu_percent ?? 0).toFixed(1)}% · {t("内存", "RAM")}{" "}
                           {c.mem_usage_mb.toFixed(0)} / {(c.mem_limit_mb ?? 0).toFixed(0)} MB
                         </div>
                       )}
@@ -248,10 +269,10 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
                             e.target.value === "" ? null : e.target.value
                           )
                         }
-                        title="调整容器所属分组"
+                        title={t("调整容器所属分组", "Assign container group")}
                         className="px-2 py-1 rounded-lg text-[11.5px] nordic-subtle border border-[var(--border)] text-[var(--text-secondary)] outline-none cursor-pointer"
                       >
-                        <option value="">自动分组</option>
+                        <option value="">{t("自动分组", "Auto Group")}</option>
                         {allGroupNames.map((g) => (
                           <option key={g} value={g}>
                             {g}
@@ -259,21 +280,33 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
                         ))}
                       </select>
 
-                      {running ? (
+                      {pending ? (
+                        <button
+                          disabled
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] text-amber-600 bg-amber-500/10 font-medium opacity-80 cursor-wait"
+                        >
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          {pending === "start"
+                            ? t("启动中", "Starting")
+                            : pending === "stop"
+                              ? t("停止中", "Stopping")
+                              : t("重启中", "Restarting")}
+                        </button>
+                      ) : running ? (
                         <>
                           <button
                             onClick={() => onDockerAction(profileId, c.name, "stop")}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
                           >
                             <Square className="w-3 h-3" />
-                            停止
+                            {t("停止", "Stop")}
                           </button>
                           <button
                             onClick={() => onDockerAction(profileId, c.name, "restart")}
                             className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--hover)] transition cursor-pointer"
                           >
                             <RotateCw className="w-3 h-3" />
-                            重启
+                            {t("重启", "Restart")}
                           </button>
                         </>
                       ) : (
@@ -282,7 +315,7 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
                           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] text-emerald-600 hover:bg-emerald-500/10 transition cursor-pointer font-medium"
                         >
                           <Play className="w-3 h-3" />
-                          启动
+                          {t("启动", "Start")}
                         </button>
                       )}
                       <button
@@ -290,7 +323,7 @@ const SortableDockerGroup: React.FC<SortableDockerGroupProps> = ({
                         className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--hover)] transition cursor-pointer"
                       >
                         <FileText className="w-3 h-3" />
-                        日志
+                        {t("日志", "Logs")}
                       </button>
                     </div>
                   )}
@@ -318,11 +351,26 @@ export const DockerView: React.FC<DockerViewProps> = ({
   onDeleteGroup,
   onAssignGroup,
 }) => {
+  const { t } = useI18n();
   const [confirmPrune, setConfirmPrune] = useState(false);
   const [newGroupOpen, setNewGroupOpen] = useState(false);
   const [newGroupName, setNewGroupName] = useState("");
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [pendingOps, setPendingOps] = useState<Record<string, DockerOp>>({});
+
+  const handleDockerAction = async (pid: string, name: string, op: DockerOp) => {
+    setPendingOps((prev) => ({ ...prev, [name]: op }));
+    try {
+      await onDockerAction(pid, name, op);
+    } finally {
+      setPendingOps((prev) => {
+        const next = { ...prev };
+        delete next[name];
+        return next;
+      });
+    }
+  };
 
   const storageKey = `dtm_docker_group_order_${profileId ?? "default"}`;
   const [groupOrder, setGroupOrder] = useState<string[]>(() => {
@@ -399,9 +447,11 @@ export const DockerView: React.FC<DockerViewProps> = ({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
-          <h1 className="text-[19px] font-semibold tracking-tight">容器与磁盘</h1>
+          <h1 className="text-[19px] font-semibold tracking-tight">
+            {t("容器与磁盘", "Containers & Disk")}
+          </h1>
           <span className="font-mono text-[11.5px] px-2 py-0.5 rounded-full nordic-subtle text-[var(--text-muted)]">
-            {groups.length} 组 · {containers.length} 容器
+            {groups.length} {t("组", "groups")} · {containers.length} {t("容器", "containers")}
           </span>
         </div>
         {profileId && (
@@ -414,21 +464,21 @@ export const DockerView: React.FC<DockerViewProps> = ({
               className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
             >
               <FolderPlus className="w-3.5 h-3.5 text-[var(--accent)]" />
-              新建分组
+              {t("新建分组", "New Group")}
             </button>
             <button
               onClick={() => onQueryDisk(profileId)}
               className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
             >
               <HardDrive className="w-3.5 h-3.5" />
-              检查磁盘
+              {t("检查磁盘", "Check Disk")}
             </button>
             <button
               onClick={() => setConfirmPrune(true)}
               className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium text-amber-600 hover:bg-amber-500/10 transition cursor-pointer"
             >
               <Sparkles className="w-3.5 h-3.5" />
-              安全清理
+              {t("安全清理", "Safe Prune")}
             </button>
           </div>
         )}
@@ -489,8 +539,9 @@ export const DockerView: React.FC<DockerViewProps> = ({
                   isCustomGroup={customGroupSet.has(groupName)}
                   allGroupNames={allGroupNames}
                   groupOverrides={groupOverrides}
+                  pendingOps={pendingOps}
                   onToggle={() => toggleGroup(groupName)}
-                  onDockerAction={onDockerAction}
+                  onDockerAction={handleDockerAction}
                   onViewLogs={onViewLogs}
                   onDeleteGroup={onDeleteGroup}
                   onAssignGroup={onAssignGroup}

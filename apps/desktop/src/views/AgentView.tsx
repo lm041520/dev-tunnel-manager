@@ -18,6 +18,7 @@ import {
 import type { AgentChatMessage, AgentConfig, AgentSessionSummary } from "../types";
 import { Modal } from "../components/Modal";
 import { SpotlightCard } from "../components/SpotlightCard";
+import { useI18n } from "../lib/i18n";
 
 interface AgentViewProps {
   agentConfig: AgentConfig;
@@ -36,11 +37,18 @@ interface AgentViewProps {
   onTestConnection: (baseUrl: string, model: string, apiKeyOverride?: string) => void;
 }
 
-const QUICK_PROMPTS = [
+const QUICK_PROMPTS_ZH = [
   "检查云端服务器内存水位和 Docker 容器健康状况",
   "列出当前所有 SSH 隧道状态，检查是否有异常或未就绪服务",
   "检查远端 Docker 磁盘占用，看看有哪些缓存可以安全清理",
   "运行一次开发环境一键自检并告诉我需要修复什么",
+];
+
+const QUICK_PROMPTS_EN = [
+  "Check cloud server memory usage and Docker container health",
+  "List all SSH tunnel statuses and flag any unhealthy services",
+  "Inspect remote Docker disk usage and show safe-to-prune caches",
+  "Run a preflight doctor check and tell me what needs fixing",
 ];
 
 export const AgentView: React.FC<AgentViewProps> = ({
@@ -59,6 +67,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
   onSaveConfig,
   onTestConnection,
 }) => {
+  const { isEn, t } = useI18n();
+  const quickPrompts = isEn ? QUICK_PROMPTS_EN : QUICK_PROMPTS_ZH;
   const [draft, setDraft] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -99,7 +109,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
       {/* Minimal Header with SQLite Session Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-2">
-          <h1 className="text-[19px] font-semibold tracking-tight">运维 Agent</h1>
+          <h1 className="text-[19px] font-semibold tracking-tight">
+            {t("运维 Agent", "Ops Agent")}
+          </h1>
           <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--subtle)] text-[var(--text-secondary)]">
             {agentConfig.model}
           </span>
@@ -110,7 +122,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                 : "bg-amber-500/12 text-amber-600"
             }`}
           >
-            ● {isReady ? "已就绪" : "待配置"}
+            ● {isReady ? t("已就绪", "Ready") : t("待配置", "Setup Required")}
           </span>
         </div>
 
@@ -123,7 +135,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
             className="nordic-card inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
-            新对话
+            {t("新对话", "New Chat")}
           </button>
 
           <button
@@ -133,7 +145,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
             }`}
           >
             <History className="w-3.5 h-3.5" />
-            历史 ({sessions.length})
+            {t("历史", "History")} ({sessions.length})
           </button>
 
           <button
@@ -144,7 +156,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
             className="nordic-card inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer"
           >
             <BookOpen className="w-3.5 h-3.5" />
-            记忆本
+            {t("记忆本", "Memory")}
           </button>
 
           {messages.length > 0 && (
@@ -153,7 +165,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
               className="nordic-card inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--hover)] transition cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              清空
+              {t("清空", "Clear")}
             </button>
           )}
           <button
@@ -161,7 +173,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
             className="nordic-card inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
           >
             <SlidersHorizontal className="w-3.5 h-3.5" />
-            API 配置
+            {t("API 配置", "API Settings")}
           </button>
 
           {/* Historical Sessions Popover */}
@@ -224,13 +236,15 @@ export const AgentView: React.FC<AgentViewProps> = ({
               <Sparkles className="w-6 h-6" />
             </div>
             <div>
-              <h2 className="text-[15px] font-semibold">有什么可以帮你诊断或操作的？</h2>
+              <h2 className="text-[15px] font-semibold">
+                {t("有什么可以帮你诊断或操作的？", "How can I help diagnose or operate?")}
+              </h2>
               <p className="text-[12.5px] text-[var(--text-muted)] mt-1">
-                点击下方快捷指令，或直接输入自然语言问题
+                {t("点击下方快捷指令，或直接输入自然语言问题", "Pick a quick prompt below or type a natural-language request")}
               </p>
             </div>
             <div className="grid grid-cols-2 gap-3 max-w-[620px] w-full pt-2">
-              {QUICK_PROMPTS.map((prompt) => (
+              {quickPrompts.map((prompt) => (
                 <SpotlightCard key={prompt} hoverLift className="p-0">
                   <button
                     onClick={() => onSend(activeProfileId, prompt)}
@@ -272,7 +286,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                       <Wrench className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
                       <span className="font-medium">{msg.tool_name || "tool"}</span>
                       <span className="text-[var(--text-muted)] truncate ml-1">
-                        — 点击查看工具返回详情
+                        — {t("点击查看工具返回详情", "Click to inspect tool output")}
                       </span>
                     </summary>
                     <pre className="mt-2 font-mono text-[11.5px] text-[var(--text-secondary)] whitespace-pre-wrap break-all overflow-x-auto">
@@ -298,7 +312,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
             {busy && (
               <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-muted)] px-1">
                 <Loader2 className="w-4 h-4 animate-spin text-[var(--accent)]" />
-                <span>Agent 正在调用白名单工具分析中...</span>
+                <span>{t("Agent 正在调用白名单工具分析中...", "Agent is running whitelisted diagnostic tools...")}</span>
               </div>
             )}
           </>
@@ -316,7 +330,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
               handleSend();
             }
           }}
-          placeholder="输入运维指令，Enter 发送..."
+          placeholder={t("输入运维指令，Enter 发送...", "Type an ops command, press Enter to send...")}
           className="flex-1 bg-transparent px-2.5 py-1.5 text-[13px] outline-none select-text"
         />
         <button
@@ -325,7 +339,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
           className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-45 transition cursor-pointer"
         >
           <Send className="w-3.5 h-3.5" />
-          {busy ? "处理中" : "发送"}
+          {busy ? t("处理中", "Running") : t("发送", "Send")}
         </button>
       </div>
 

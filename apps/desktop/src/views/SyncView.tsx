@@ -32,6 +32,7 @@ import { Modal } from "../components/Modal";
 import { SpotlightCard } from "../components/SpotlightCard";
 import { SpringSegmented } from "../components/SpringSegmented";
 import { formatBytes, formatTime } from "../lib/format";
+import { useI18n } from "../lib/i18n";
 
 interface SyncViewProps {
   profile?: ServerProfile;
@@ -80,6 +81,7 @@ export const SyncView: React.FC<SyncViewProps> = ({
   onDeleteCheckpoint,
   onToast,
 }) => {
+  const { t } = useI18n();
   const [subTab, setSubTab] = useState<"sync" | "checkpoints">("sync");
   const [direction, setDirection] = useState<SyncDirection>("pull");
   const [pg, setPg] = useState(true);
@@ -126,7 +128,9 @@ export const SyncView: React.FC<SyncViewProps> = ({
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
-          <h1 className="text-[19px] font-semibold tracking-tight">数据同步与实验快照</h1>
+          <h1 className="text-[19px] font-semibold tracking-tight">
+            {t("数据同步与实验快照", "Data Sync & Checkpoints")}
+          </h1>
           <SpringSegmented
             id="sync-subtab"
             value={subTab}
@@ -134,12 +138,12 @@ export const SyncView: React.FC<SyncViewProps> = ({
             options={[
               {
                 value: "sync",
-                label: "本地 / 云端同步",
+                label: t("本地 / 云端同步", "Local ↔ Cloud Sync"),
                 icon: <ArrowDown className="w-3.5 h-3.5" />,
               },
               {
                 value: "checkpoints",
-                label: "云端实验快照",
+                label: t("云端实验快照", "Cloud Checkpoints"),
                 icon: <BookmarkCheck className="w-3.5 h-3.5" />,
               },
             ]}
@@ -158,7 +162,7 @@ export const SyncView: React.FC<SyncViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                新建实验快照
+                {t("新建实验快照", "New Checkpoint")}
               </button>
             )}
             <button
@@ -166,7 +170,7 @@ export const SyncView: React.FC<SyncViewProps> = ({
               className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              容器映射配置
+              {t("容器映射配置", "Container Mapping")}
             </button>
           </div>
         )}

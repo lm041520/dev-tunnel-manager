@@ -62,6 +62,9 @@ pub struct TunnelPreset {
     pub description: String,
     #[serde(default)]
     pub tunnel_ids: Vec<String>,
+    /// Optional local service group names to start automatically alongside this tunnel preset.
+    #[serde(default)]
+    pub local_service_groups: Vec<String>,
 }
 
 /// Configuration for the built-in OpenAI-compatible Ops Agent.

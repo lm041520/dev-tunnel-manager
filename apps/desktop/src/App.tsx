@@ -23,6 +23,7 @@ import {
   Terminal,
   Power,
   Cpu,
+  Languages,
 } from "lucide-react";
 import type {
   AgentConfig,
@@ -40,9 +41,17 @@ import type {
   SyncDirection,
   TunnelPreset,
   TunnelRule,
+  UiLanguage,
 } from "./types";
 import { getDaemonStatus, ipcCall, onDaemonEvent, onDaemonStatus } from "./lib/ipc";
-import { DEMO_QUERY_RESULT, DEMO_SNAPSHOT, getDemoInitialTab, isDemoMode } from "./lib/demoData";
+import {
+  DEMO_QUERY_RESULT,
+  DEMO_SNAPSHOT,
+  getDemoInitialLang,
+  getDemoInitialTab,
+  isDemoMode,
+} from "./lib/demoData";
+import { I18nProvider } from "./lib/i18n";
 import { Modal } from "./components/Modal";
 import { LogDrawer } from "./components/LogDrawer";
 import { MemoryDrawer } from "./components/MemoryDrawer";
@@ -109,7 +118,16 @@ export const App: React.FC = () => {
     isDemoMode() ? DEMO_SNAPSHOT.config.profiles[0]?.id ?? null : null
   );
   const [dark, setDark] = useState(false);
-  const [toast, setToast] = useState<{ msg: string; isError: boolean } | null>(null);
+  const [lang, setLang] = useState<UiLanguage>(() =>
+    isDemoMode() ? getDemoInitialLang() ?? "zh_cn" : "zh_cn"
+  );
+  const isEn = lang === "en_us";
+  const t = useCallback((zh: string, en: string) => (isEn ? en : zh), [isEn]);
+  const [toast, setToast] = useState<{
+    msg: string;
+    isError: boolean;
+    action?: { label: string; onClick: () => void };
+  } | null>(null);
 
   // Sub-view state & modals
   const [dockerDisk, setDockerDisk] = useState<DockerDiskUsage | null>(null);
@@ -139,13 +157,16 @@ export const App: React.FC = () => {
   const [srvPort, setSrvPort] = useState("22");
   const [srvKey, setSrvKey] = useState("~/.ssh/id_rsa");
 
-  const showToast = useCallback((msg: string, isError = false) => {
-    setToast({ msg, isError });
-  }, []);
+  const showToast = useCallback(
+    (msg: string, isError = false, action?: { label: string; onClick: () => void }) => {
+      setToast({ msg, isError, action });
+    },
+    []
+  );
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 4200);
+    const t = setTimeout(() => setToast(null), toast.action ? 10000 : 4200);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -159,6 +180,9 @@ export const App: React.FC = () => {
       if (resp?.type === "snapshot") {
         setSnapshot(resp as FullSnapshot);
         setDark(resp.config?.ui?.theme === "dark");
+        if (!isDemoMode() && (resp.config?.ui?.language === "en_us" || resp.config?.ui?.language === "zh_cn")) {
+          setLang(resp.config.ui.language);
+        }
         setSelectedProfileId((prev) =>
           prev && resp.config.profiles.some((p: ServerProfile) => p.id === prev)
             ? prev
@@ -338,7 +362,15 @@ export const App: React.FC = () => {
       ? (activeMetrics.mem_used_mb / activeMetrics.mem_total_mb) * 100
       : 0;
 
-  const callAction = async (req: Record<string, unknown>, successMsg?: string) => {
+  const localServiceGroups = useMemo(() => {
+    const set = new Set<string>();
+    for (const s of snapshot.config.local_services) {
+      set.add(s.group?.trim() || "默认分组");
+    }
+    return Array.from(set);
+  }, [snapshot.config.local_services]);
+
+  const callAction = async (req: Record<string, unknown>, successMsg?: string): Promise<any> => {
     try {
       const resp = await ipcCall(req);
       if (resp?.type === "error") {
@@ -346,9 +378,31 @@ export const App: React.FC = () => {
         return null;
       }
       if (resp?.type === "port_conflict") {
+        const conflictPid: number = resp.pid;
         showToast(
-          `端口 ${resp.port} 被 ${resp.process_name} (PID ${resp.pid}) 占用`,
-          true
+          t(
+            `端口 ${resp.port} 被 ${resp.process_name} (PID ${conflictPid}) 占用`,
+            `Port ${resp.port} in use by ${resp.process_name} (PID ${conflictPid})`
+          ),
+          true,
+          conflictPid > 0
+            ? {
+                label: t("结束进程并重试", "Kill & Retry"),
+                onClick: async () => {
+                  setToast(null);
+                  const k = await ipcCall({ type: "kill_process", pid: conflictPid });
+                  if (k?.type === "error") {
+                    showToast(k.message, true);
+                    return;
+                  }
+                  showToast(
+                    t(`已结束 PID ${conflictPid}，正在重试...`, `Killed PID ${conflictPid}, retrying...`)
+                  );
+                  await new Promise((r) => setTimeout(r, 350));
+                  await callAction(req, successMsg);
+                },
+              }
+            : undefined
         );
         return null;
       }
@@ -415,7 +469,29 @@ export const App: React.FC = () => {
     );
   };
 
+  const handleToggleLang = useCallback(
+    (nextLang: UiLanguage) => {
+      setLang(nextLang);
+      setSnapshot((prev) => ({
+        ...prev,
+        config: {
+          ...prev.config,
+          ui: { ...prev.config.ui, language: nextLang },
+        },
+      }));
+      callAction({
+        type: "update_ui_config",
+        ui: {
+          ...snapshot.config.ui,
+          language: nextLang,
+        },
+      });
+    },
+    [snapshot.config.ui]
+  );
+
   return (
+    <I18nProvider lang={lang} setLang={handleToggleLang}>
     <div className="h-screen w-screen rounded-[14px] overflow-hidden border border-[var(--border-strong)] ambient-canvas flex flex-col shadow-2xl">
       {/* Custom Liquid Glass Titlebar */}
       <header
@@ -462,7 +538,7 @@ export const App: React.FC = () => {
                 : "bg-rose-500/12 text-rose-600"
             }`}
           >
-            ● {connected ? `daemon v${daemonVersion ?? "0.1.0"}` : "离线"}
+            ● {connected ? `daemon v${daemonVersion ?? "0.1.0"}` : t("离线", "Offline")}
           </span>
 
           <div className="h-4 w-px bg-[var(--border-strong)] mx-1" />
@@ -473,7 +549,7 @@ export const App: React.FC = () => {
             className="bg-[var(--card)] border border-[var(--border)] rounded-lg px-2.5 py-1 text-[12px] text-[var(--text-secondary)] outline-none cursor-pointer"
           >
             {snapshot.config.profiles.length === 0 ? (
-              <option value="">选择服务器</option>
+              <option value="">{t("选择服务器", "Select Server")}</option>
             ) : (
               snapshot.config.profiles.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -485,7 +561,7 @@ export const App: React.FC = () => {
 
           <button
             onClick={() => setProfileModalOpen(true)}
-            title="新增服务器 Profile"
+            title={t("新增服务器 Profile", "Add Server Profile")}
             className="p-1.5 rounded-lg text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
           >
             <Plus className="w-4 h-4" />
@@ -533,21 +609,21 @@ export const App: React.FC = () => {
           <div className="space-y-4">
             <div className="space-y-1">
               <div className="px-3 text-[11px] font-medium text-[var(--text-muted)] mb-1">
-                工作区
+                {t("工作区", "Workspace")}
               </div>
-              {navItem("overview", "总览与隧道", LayoutGrid, activeTunnelsCount)}
-              {navItem("local", "本地服务", Cpu, runningLocalCount)}
-              {navItem("docker", "容器与磁盘", Layers, snapshot.containers.length)}
-              {navItem("diagnostics", "诊断日志", ListTree)}
+              {navItem("overview", t("总览与隧道", "Overview"), LayoutGrid, activeTunnelsCount)}
+              {navItem("local", t("本地服务", "Local Services"), Cpu, runningLocalCount)}
+              {navItem("docker", t("容器与磁盘", "Containers"), Layers, snapshot.containers.length)}
+              {navItem("diagnostics", t("诊断日志", "Diagnostics"), ListTree)}
             </div>
 
             <div className="space-y-1">
               <div className="px-3 text-[11px] font-medium text-[var(--text-muted)] mb-1">
-                数据与智能
+                {t("数据与智能", "Data & AI")}
               </div>
-              {navItem("data", "轻量查库", Database)}
-              {navItem("sync", "数据同步", GitCompare)}
-              {navItem("agent", "运维 Agent", Sparkles)}
+              {navItem("data", t("轻量查库", "DB Console"), Database)}
+              {navItem("sync", t("数据同步", "Sync & Snapshots"), GitCompare)}
+              {navItem("agent", t("运维 Agent", "Ops Agent"), Sparkles)}
             </div>
           </div>
 
@@ -555,7 +631,9 @@ export const App: React.FC = () => {
             {/* Compact Cloud RAM Widget */}
             <div className="liquid-glass rounded-2xl p-3.5 space-y-2">
               <div className="flex items-center justify-between text-[11.5px]">
-                <span className="text-[var(--text-secondary)] font-medium">云端底座内存</span>
+                <span className="text-[var(--text-secondary)] font-medium">
+                  {t("云端底座内存", "Cloud RAM")}
+                </span>
                 <span
                   className={`font-mono font-semibold tabular-nums ${
                     memPct >= 85
@@ -607,29 +685,42 @@ export const App: React.FC = () => {
                 className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
               >
                 {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                {dark ? "浅色" : "深色"}
+                {dark ? t("浅色", "Light") : t("深色", "Dark")}
               </button>
 
-              <button
-                title="开机自启后台守护进程"
-                onClick={() => {
-                  const nextAuto = !snapshot.config.ui.auto_launch;
-                  callAction(
-                    {
-                      type: "update_ui_config",
-                      ui: { ...snapshot.config.ui, auto_launch: nextAuto },
-                    },
-                    nextAuto ? "已开启开机自启" : "已关闭开机自启"
-                  ).then(fetchSnapshot);
-                }}
-                className={`p-1.5 rounded-lg transition cursor-pointer ${
-                  snapshot.config.ui.auto_launch
-                    ? "text-emerald-600 bg-emerald-500/12"
-                    : "text-[var(--text-muted)] hover:bg-black/5"
-                }`}
-              >
-                <Rocket className="w-3.5 h-3.5" />
-              </button>
+              <div className="flex items-center gap-1">
+                <button
+                  title={t("切换语言 (中 / EN)", "Switch Language (EN / 中文)")}
+                  onClick={() => handleToggleLang(isEn ? "zh_cn" : "en_us")}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11.5px] font-medium text-[var(--text-secondary)] hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
+                >
+                  <Languages className="w-3.5 h-3.5" />
+                  {isEn ? "中" : "EN"}
+                </button>
+
+                <button
+                  title={t("开机自启后台守护进程", "Launch daemon on startup")}
+                  onClick={() => {
+                    const nextAuto = !snapshot.config.ui.auto_launch;
+                    callAction(
+                      {
+                        type: "update_ui_config",
+                        ui: { ...snapshot.config.ui, auto_launch: nextAuto },
+                      },
+                      nextAuto
+                        ? t("已开启开机自启", "Auto-launch enabled")
+                        : t("已关闭开机自启", "Auto-launch disabled")
+                    ).then(fetchSnapshot);
+                  }}
+                  className={`p-1.5 rounded-lg transition cursor-pointer ${
+                    snapshot.config.ui.auto_launch
+                      ? "text-emerald-600 bg-emerald-500/12"
+                      : "text-[var(--text-muted)] hover:bg-black/5"
+                  }`}
+                >
+                  <Rocket className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           </div>
         </aside>
@@ -651,6 +742,7 @@ export const App: React.FC = () => {
               metrics={activeMetrics}
               tunnels={snapshot.tunnels}
               containers={snapshot.containers}
+              localServiceGroups={localServiceGroups}
               onStartTunnel={(pid, tid) =>
                 callAction({ type: "start_tunnel", profile_id: pid, tunnel_id: tid })
               }
@@ -659,17 +751,27 @@ export const App: React.FC = () => {
               }
               onStopAll={(pauseContainers) => {
                 if (!activeProfile) {
-                  callAction({ type: "stop_all_tunnels" }, "已断开全部隧道");
+                  callAction({ type: "stop_all_tunnels" }, t("已断开全部隧道", "All tunnels disconnected"));
                   return;
                 }
-                if (pauseContainers) showToast("正在断开隧道并暂停关联云端容器...");
+                if (pauseContainers) {
+                  showToast(
+                    t(
+                      "正在停止本地服务、断开隧道并暂停云端容器...",
+                      "Stopping local services, tunnels & cloud containers..."
+                    )
+                  );
+                }
                 callAction(
                   {
                     type: "stop_all_with_containers",
                     profile_id: activeProfile.id,
                     pause_containers: pauseContainers,
+                    stop_local_services: pauseContainers,
                   },
-                  pauseContainers ? "收工完成：已断隧道并暂停云端容器" : "已断开全部隧道"
+                  pauseContainers
+                    ? t("一键收工完成：本地服务、隧道与云端容器均已停止", "Full shutdown complete")
+                    : t("已断开全部隧道", "All tunnels disconnected")
                 );
               }}
               onStartPreset={async (pid, presetId) => {
@@ -1118,7 +1220,7 @@ export const App: React.FC = () => {
             approved: false,
           })
         }
-        title="安全确认"
+        title={t("安全确认", "Security Confirmation")}
         widthClass="max-w-[460px]"
       >
         {activePrompt && (
@@ -1133,8 +1235,8 @@ export const App: React.FC = () => {
                   }`}
                 >
                   {activePrompt.detail.fingerprint_changed
-                    ? "警告：服务器指纹已变更"
-                    : "首次连接指纹确认"}
+                    ? t("警告：服务器指纹已变更", "Warning: Host key changed")
+                    : t("首次连接指纹确认", "Verify Host Key Fingerprint")}
                 </span>
                 <p className="text-[var(--text-secondary)]">
                   {activePrompt.detail.host}:{activePrompt.detail.port} (
@@ -1147,7 +1249,7 @@ export const App: React.FC = () => {
             ) : (
               <>
                 <span className="inline-block px-2.5 py-0.5 rounded-full text-[11.5px] font-medium bg-rose-500/15 text-rose-600">
-                  L3 高危操作审批
+                  {t("L3 高危操作审批", "L3 High-Risk Approval")}
                 </span>
                 <p className="font-semibold">
                   {activePrompt.detail.action} → {activePrompt.detail.target}
@@ -1166,7 +1268,7 @@ export const App: React.FC = () => {
                 }
                 className="px-3.5 py-1.5 rounded-lg nordic-subtle cursor-pointer"
               >
-                拒绝
+                {t("拒绝", "Deny")}
               </button>
               <button
                 onClick={() =>
@@ -1178,7 +1280,7 @@ export const App: React.FC = () => {
                 }
                 className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
               >
-                信任并继续
+                {t("信任并继续", "Trust & Continue")}
               </button>
             </div>
           </div>
@@ -1189,7 +1291,7 @@ export const App: React.FC = () => {
       <Modal
         open={!!preflightModal}
         onClose={() => setPreflightModal(null)}
-        title="开发环境一键自检"
+        title={t("开发环境一键自检", "Preflight Doctor")}
         widthClass="max-w-[520px]"
       >
         <div className="space-y-2.5">
@@ -1412,7 +1514,10 @@ export const App: React.FC = () => {
                   setCmdOpen(false);
                 }
               }}
-              placeholder="输入运维问题直达 Agent，或点选下方快捷操作（ESC 关闭）"
+              placeholder={t(
+                "输入运维问题直达 Agent，或点选下方快捷操作（ESC 关闭）",
+                "Ask Ops Agent anything, or pick a quick action below (ESC to close)"
+              )}
               className="flex-1 bg-transparent text-[13.5px] outline-none"
             />
             <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
@@ -1434,7 +1539,7 @@ export const App: React.FC = () => {
                   className="nordic-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-[var(--hover)] cursor-pointer"
                 >
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  一键自检
+                  {t("一键自检", "Preflight Doctor")}
                 </button>
                 <button
                   onClick={() => {
@@ -1444,7 +1549,7 @@ export const App: React.FC = () => {
                   className="nordic-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-[var(--hover)] cursor-pointer"
                 >
                   <Terminal className="w-3.5 h-3.5" />
-                  打开内置 SSH 终端
+                  {t("打开内置 SSH 终端", "Open SSH Terminal")}
                 </button>
               </>
             )}
@@ -1456,7 +1561,7 @@ export const App: React.FC = () => {
               className="nordic-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-[var(--hover)] cursor-pointer"
             >
               <Database className="w-3.5 h-3.5" />
-              轻量查库
+              {t("轻量查库", "DB Console")}
             </button>
             <button
               onClick={() => {
@@ -1466,17 +1571,17 @@ export const App: React.FC = () => {
               className="nordic-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg hover:bg-[var(--hover)] cursor-pointer"
             >
               <GitCompare className="w-3.5 h-3.5" />
-              数据同步
+              {t("数据同步", "Sync & Snapshots")}
             </button>
             <button
               onClick={() => {
-                callAction({ type: "stop_all_tunnels" }, "已断开全部隧道");
+                callAction({ type: "stop_all_tunnels" }, t("已断开全部隧道", "All tunnels disconnected"));
                 setCmdOpen(false);
               }}
               className="nordic-subtle inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-rose-600 hover:bg-rose-500/10 cursor-pointer"
             >
               <Power className="w-3.5 h-3.5" />
-              断开全部隧道
+              {t("断开全部隧道", "Disconnect All")}
             </button>
           </div>
         </div>
@@ -1490,7 +1595,7 @@ export const App: React.FC = () => {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 10, scale: 0.96 }}
             transition={{ type: "spring", stiffness: 460, damping: 32 }}
-            className="fixed bottom-4 right-4 z-[60] liquid-glass rounded-xl px-4 py-2.5 flex items-center gap-2.5 text-[12.5px] shadow-xl max-w-[460px]"
+            className="fixed bottom-4 right-4 z-[60] liquid-glass rounded-xl px-4 py-2.5 flex items-center gap-2.5 text-[12.5px] shadow-xl max-w-[540px]"
           >
             {toast.isError ? (
               <AlertCircle className="w-4 h-4 text-rose-600 shrink-0" />
@@ -1498,6 +1603,14 @@ export const App: React.FC = () => {
               <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
             )}
             <span className="truncate">{toast.msg}</span>
+            {toast.action && (
+              <button
+                onClick={toast.action.onClick}
+                className="shrink-0 px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11.5px] font-medium hover:bg-rose-700 transition cursor-pointer"
+              >
+                {toast.action.label}
+              </button>
+            )}
             <button
               onClick={() => setToast(null)}
               className="p-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
@@ -1508,5 +1621,6 @@ export const App: React.FC = () => {
         )}
       </AnimatePresence>
     </div>
+    </I18nProvider>
   );
 };

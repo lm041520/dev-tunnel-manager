@@ -26,6 +26,7 @@ import type {
 } from "../types";
 import { Sparkline } from "../components/Sparkline";
 import { SpotlightCard } from "../components/SpotlightCard";
+import { useI18n } from "../lib/i18n";
 import { Modal } from "../components/Modal";
 import { formatRate, formatUptime } from "../lib/format";
 
@@ -34,6 +35,7 @@ interface OverviewViewProps {
   metrics?: ServerMetrics;
   tunnels: TunnelRuntimeStatus[];
   containers: ContainerInfo[];
+  localServiceGroups: string[];
   onStartTunnel: (profileId: string, tunnelId: string) => void;
   onStopTunnel: (profileId: string, tunnelId: string) => void;
   onStopAll: (pauseContainers: boolean) => void;
@@ -68,6 +70,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   metrics,
   tunnels,
   containers,
+  localServiceGroups,
   onStartTunnel,
   onStopTunnel,
   onStopAll,
@@ -81,6 +84,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   onUpsertTunnel,
   onDeleteTunnel,
 }) => {
+  const { t } = useI18n();
   const [ruleModalOpen, setRuleModalOpen] = useState(false);
   const [name, setName] = useState("");
   const [service, setService] = useState<ServiceKind>("postgres");
@@ -95,6 +99,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const [presetName, setPresetName] = useState("");
   const [presetDesc, setPresetDesc] = useState("");
   const [presetTunnelIds, setPresetTunnelIds] = useState<string[]>([]);
+  const [presetLocalGroups, setPresetLocalGroups] = useState<string[]>([]);
 
   const submitPreset = () => {
     if (!profile || !presetName.trim() || presetTunnelIds.length === 0) return;
@@ -103,11 +108,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       name: presetName.trim(),
       description: presetDesc.trim(),
       tunnel_ids: presetTunnelIds,
+      local_service_groups: presetLocalGroups,
     });
     setPresetModalOpen(false);
     setPresetName("");
     setPresetDesc("");
     setPresetTunnelIds([]);
+    setPresetLocalGroups([]);
   };
 
   const cpu = metrics?.cpu_percent ?? 0;
@@ -150,7 +157,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
     <div className="space-y-5">
       {/* Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[19px] font-semibold tracking-tight">总览与 SSH 隧道</h1>
+        <h1 className="text-[19px] font-semibold tracking-tight">
+          {t("总览与 SSH 隧道", "Overview & SSH Tunnels")}
+        </h1>
         <div className="flex items-center gap-2">
           {profile && (
             <>
@@ -159,21 +168,21 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 transition cursor-pointer"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                一键自检
+                {t("一键自检", "Preflight")}
               </button>
               <button
                 onClick={() => onTestConn(profile.id)}
                 className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
               >
                 <Zap className="w-3.5 h-3.5 text-amber-500" />
-                测速
+                {t("测速", "Ping")}
               </button>
               <button
                 onClick={() => onOpenTerminal(profile.id)}
                 className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
               >
                 <Terminal className="w-3.5 h-3.5" />
-                终端 SSH
+                {t("终端 SSH", "SSH Terminal")}
               </button>
             </>
           )}
@@ -183,7 +192,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
             >
               <Power className="w-3.5 h-3.5" />
-              收工 / 断开
+              {t("收工 / 断开", "Shutdown")}
               <ChevronDown className="w-3.5 h-3.5 opacity-70" />
             </button>
             {stopMenuOpen && (
@@ -192,7 +201,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   className="fixed inset-0 z-20"
                   onClick={() => setStopMenuOpen(false)}
                 />
-                <div className="absolute right-0 mt-1.5 w-56 rounded-xl bg-[var(--card)] border border-[var(--border-strong)] shadow-xl p-1.5 z-30 space-y-0.5">
+                <div className="absolute right-0 mt-1.5 w-60 rounded-xl bg-[var(--card)] border border-[var(--border-strong)] shadow-xl p-1.5 z-30 space-y-0.5">
                   <button
                     onClick={() => {
                       setStopMenuOpen(false);
@@ -202,8 +211,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   >
                     <Power className="w-3.5 h-3.5 text-rose-500 shrink-0" />
                     <div>
-                      <div className="font-medium text-[var(--text-primary)]">仅断开全部隧道</div>
-                      <div className="text-[11px] text-[var(--text-muted)]">保留云端容器运行</div>
+                      <div className="font-medium text-[var(--text-primary)]">
+                        {t("仅断开全部隧道", "Disconnect Tunnels Only")}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        {t("保留云端容器运行", "Keep cloud containers running")}
+                      </div>
                     </div>
                   </button>
                   <button
@@ -215,8 +228,12 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                   >
                     <MoonStar className="w-3.5 h-3.5 text-rose-600 shrink-0" />
                     <div>
-                      <div className="font-medium text-rose-600">一键收工（含停容器）</div>
-                      <div className="text-[11px] text-[var(--text-muted)]">断隧道并暂停关联云端容器</div>
+                      <div className="font-medium text-rose-600">
+                        {t("一键收工（停容器 + 停本地服务）", "Full Shutdown (Containers + Local)")}
+                      </div>
+                      <div className="text-[11px] text-[var(--text-muted)]">
+                        {t("停本地服务、断隧道并暂停云端容器", "Stop local services, tunnels & cloud containers")}
+                      </div>
                     </div>
                   </button>
                 </div>
@@ -234,10 +251,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           hoverLift
         >
           <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
-            <span className="font-medium">CPU 负载</span>
+            <span className="font-medium">{t("CPU 负载", "CPU Load")}</span>
             <span className="inline-flex items-center gap-1 font-mono text-[10.5px] px-2 py-0.5 rounded-full bg-[var(--accent)]/10 text-[var(--accent)]">
               <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse" />
-              实时
+              {t("实时", "Live")}
             </span>
           </div>
           <div className="text-[28px] font-semibold tracking-tight mt-1 tabular-nums">
@@ -254,7 +271,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           hoverLift
         >
           <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
-            <span className="font-medium">内存水位</span>
+            <span className="font-medium">{t("内存水位", "Memory Usage")}</span>
             <span className="font-mono text-[11px] text-[var(--text-muted)]">
               {metrics ? `${metrics.mem_used_mb} / ${metrics.mem_total_mb} MB` : "--"}
             </span>
@@ -278,7 +295,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="h-full flex flex-col justify-between">
             <div>
               <div className="flex items-center justify-between text-[12px] text-[var(--text-secondary)]">
-                <span className="font-medium">系统盘 & Swap</span>
+                <span className="font-medium">{t("系统盘 & Swap", "Disk & Swap")}</span>
                 <span className="font-mono text-[11px] text-[var(--text-muted)]">
                   {metrics
                     ? `${metrics.disk_used_gb.toFixed(1)} / ${metrics.disk_total_gb.toFixed(1)} GB`
@@ -309,22 +326,26 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
       {!profile ? (
         <div className="nordic-card rounded-2xl p-10 text-center space-y-3">
           <Plug className="w-8 h-8 mx-auto text-[var(--text-muted)]" />
-          <p className="text-[14px] font-medium">尚未配置服务器 Profile</p>
+          <p className="text-[14px] font-medium">
+            {t("尚未配置服务器 Profile", "No server profile configured")}
+          </p>
           <button
             onClick={onImportSsh}
             className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
-            导入 ~/.ssh/config
+            {t("导入 ~/.ssh/config", "Import ~/.ssh/config")}
           </button>
         </div>
       ) : (
         <div className="space-y-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <h2 className="text-[14px] font-semibold">端口转发服务</h2>
+              <h2 className="text-[14px] font-semibold">
+                {t("端口转发服务", "Port Forwarding Rules")}
+              </h2>
               <span className="text-[12px] text-[var(--text-muted)]">
-                · {profile.tunnels.length} 条规则
+                · {profile.tunnels.length} {t("条规则", "rules")}
               </span>
             </div>
             <div className="flex items-center gap-2">
@@ -333,14 +354,14 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--hover)] transition cursor-pointer"
               >
                 <Download className="w-3.5 h-3.5" />
-                导入 ~/.ssh/config
+                {t("导入 ~/.ssh/config", "Import ~/.ssh/config")}
               </button>
               <button
                 onClick={() => setRuleModalOpen(true)}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-[12px] font-medium text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                新增转发
+                {t("新增转发", "Add Rule")}
               </button>
             </div>
           </div>
@@ -349,7 +370,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
           <div className="flex items-center gap-2 flex-wrap text-[12px]">
             <span className="inline-flex items-center gap-1 text-[var(--text-muted)]">
               <Layers className="w-3.5 h-3.5" />
-              场景快启：
+              {t("场景快启：", "Presets:")}
             </span>
             {(profile.presets ?? []).map((pr) => (
               <div
@@ -358,18 +379,22 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               >
                 <button
                   onClick={() => onStartPreset(profile.id, pr.id)}
-                  title={pr.description || `一键开启 ${pr.tunnel_ids.length} 条隧道并唤醒关联容器`}
+                  title={pr.description || t(`一键开启 ${pr.tunnel_ids.length} 条隧道并唤醒关联容器`, `Start ${pr.tunnel_ids.length} tunnels & wake containers`)}
                   className="inline-flex items-center gap-1.5 pl-3 pr-2.5 py-1 text-[var(--text-primary)] font-medium cursor-pointer"
                 >
                   <Play className="w-3 h-3 text-emerald-500 fill-emerald-500" />
                   <span>{pr.name}</span>
                   <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                    ({pr.tunnel_ids.length})
+                    ({pr.tunnel_ids.length}
+                    {(pr.local_service_groups?.length ?? 0) > 0
+                      ? `+${pr.local_service_groups!.length}`
+                      : ""}
+                    )
                   </span>
                 </button>
                 <button
                   onClick={() => onDeletePreset(profile.id, pr.id)}
-                  title="删除场景"
+                  title={t("删除场景", "Delete preset")}
                   className="pr-2 pl-0.5 py-1 text-[var(--text-muted)] hover:text-rose-500 opacity-0 group-hover/pr:opacity-100 transition cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
@@ -379,12 +404,13 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             <button
               onClick={() => {
                 setPresetTunnelIds(profile.tunnels.map((t) => t.id));
+                setPresetLocalGroups([]);
                 setPresetModalOpen(true);
               }}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer font-medium"
             >
               <Plus className="w-3.5 h-3.5" />
-              新建场景
+              {t("新建场景", "New Preset")}
             </button>
           </div>
 
@@ -408,10 +434,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               );
 
               let footerText = linkedRunning
-                ? "● 云端容器运行中 · 点击右侧开启隧道"
+                ? t("● 云端容器运行中 · 点击右侧开启隧道", "● Container running · Toggle to connect")
                 : rule.auto_wake_container
-                  ? "空闲 · 自动唤醒容器已开启"
-                  : "空闲 · 点击右侧开关启动";
+                  ? t("空闲 · 自动唤醒容器已开启", "Idle · Auto-wake container enabled")
+                  : t("空闲 · 点击右侧开关启动", "Idle · Toggle to start");
               let footerColor = linkedRunning
                 ? "text-sky-600 dark:text-sky-400"
                 : "text-[var(--text-muted)]";
@@ -419,9 +445,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               if (st === "connected" && rt) {
                 const health =
                   rt.service_healthy === true
-                    ? " · 服务活"
+                    ? t(" · 服务活", " · Healthy")
                     : rt.service_healthy === false
-                      ? " · 服务未就绪"
+                      ? t(" · 服务未就绪", " · Not Ready")
                       : "";
                 footerText = `● ↑ ${formatRate(rt.tx_rate_bps)} · ↓ ${formatRate(
                   rt.rx_rate_bps
@@ -429,10 +455,10 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                 footerColor =
                   rt.service_healthy === false ? "text-amber-600" : "text-emerald-600";
               } else if (st === "connecting") {
-                footerText = "● 正在建立 SSH 通道...";
+                footerText = t("● 正在建立 SSH 通道...", "● Connecting SSH tunnel...");
                 footerColor = "text-amber-600";
               } else if (st === "reconnecting" && rt?.state.state === "reconnecting") {
-                footerText = `● 自动重连中 (#${rt.state.attempt})`;
+                footerText = t(`● 自动重连中 (#${rt.state.attempt})`, `● Reconnecting (#${rt.state.attempt})`);
                 footerColor = "text-amber-600";
               } else if (st === "error" && rt?.state.state === "error") {
                 footerText = `● ${rt.state.message}`;
@@ -502,11 +528,11 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
                       <span className={`${footerColor} truncate`}>{footerText}</span>
                       <div className="flex items-center gap-2 shrink-0">
                         <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                          {st === "connected" ? formatUptime(rt?.connected_since) : "已停止"}
+                          {st === "connected" ? formatUptime(rt?.connected_since) : t("已停止", "Stopped")}
                         </span>
                         <button
                           onClick={() => onDeleteTunnel(profile.id, rule.id)}
-                          title="删除规则"
+                          title={t("删除规则", "Delete rule")}
                           className="opacity-0 group-hover:opacity-100 p-1 rounded text-[var(--text-muted)] hover:text-rose-600 transition cursor-pointer"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -604,6 +630,37 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
             />
             <span>启动隧道时自动唤醒已停止的关联容器</span>
           </label>
+          {localServiceGroups.length > 0 && (
+            <div className="space-y-1.5">
+              <label className="block text-[var(--text-secondary)]">
+                {t("联动启动的本地服务组（可选）", "Also Start Local Service Groups (Optional)")}
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {localServiceGroups.map((grp) => {
+                  const checked = presetLocalGroups.includes(grp);
+                  return (
+                    <button
+                      key={grp}
+                      type="button"
+                      onClick={() =>
+                        setPresetLocalGroups((prev) =>
+                          checked ? prev.filter((g) => g !== grp) : [...prev, grp]
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-full text-[11.5px] border transition cursor-pointer ${
+                        checked
+                          ? "bg-emerald-500/12 border-emerald-500/40 text-emerald-600 font-medium"
+                          : "nordic-subtle border-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+                      }`}
+                    >
+                      {checked ? "✓ " : "+ "}
+                      {grp}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
             <button
               onClick={() => setRuleModalOpen(false)}
@@ -683,6 +740,37 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
               })}
             </div>
           </div>
+          {localServiceGroups.length > 0 && (
+            <div className="space-y-1.5">
+              <label className="block text-[var(--text-secondary)]">
+                {t("联动启动的本地服务组（可选）", "Also Start Local Service Groups (Optional)")}
+              </label>
+              <div className="flex flex-wrap gap-1.5">
+                {localServiceGroups.map((grp) => {
+                  const checked = presetLocalGroups.includes(grp);
+                  return (
+                    <button
+                      key={grp}
+                      type="button"
+                      onClick={() =>
+                        setPresetLocalGroups((prev) =>
+                          checked ? prev.filter((g) => g !== grp) : [...prev, grp]
+                        )
+                      }
+                      className={`px-2.5 py-1 rounded-full text-[11.5px] border transition cursor-pointer ${
+                        checked
+                          ? "bg-emerald-500/12 border-emerald-500/40 text-emerald-600 font-medium"
+                          : "nordic-subtle border-transparent text-[var(--text-secondary)] hover:bg-[var(--hover)]"
+                      }`}
+                    >
+                      {checked ? "✓ " : "+ "}
+                      {grp}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
           <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
             <button
               onClick={() => setPresetModalOpen(false)}

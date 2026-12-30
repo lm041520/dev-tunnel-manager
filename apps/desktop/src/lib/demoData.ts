@@ -10,6 +10,14 @@ export function getDemoInitialTab(): string | null {
   return new URLSearchParams(window.location.search).get("tab");
 }
 
+export function getDemoInitialLang(): "zh_cn" | "en_us" | null {
+  if (typeof window === "undefined") return null;
+  const l = new URLSearchParams(window.location.search).get("lang");
+  if (l === "en" || l === "en_us") return "en_us";
+  if (l === "zh" || l === "zh_cn") return "zh_cn";
+  return null;
+}
+
 const nowIso = new Date().toISOString();
 const agoIso = (mins: number) => new Date(Date.now() - mins * 60_000).toISOString();
 

@@ -626,8 +626,12 @@ impl CoreFacade {
             IpcRequest::StopAllWithContainers {
                 profile_id,
                 pause_containers,
+                stop_local_services,
             } => {
                 self.tunnels.stop_all(&self.events_tx).await;
+                if stop_local_services {
+                    self.runner.stop_all(&self.events_tx).await;
+                }
                 if pause_containers {
                     let (profile, all_profiles) = {
                         let cfg = self.config.read().await;
@@ -698,11 +702,60 @@ impl CoreFacade {
                 }
                 IpcResponse::Ok
             }
+            IpcRequest::KillProcess { pid } => {
+                if pid == 0 || pid == std::process::id() {
+                    return IpcResponse::Error {
+                        message: format!("拒绝结束无效或自身进程 PID {pid}"),
+                    };
+                }
+                let res = {
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::process::CommandExt;
+                        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                        let mut cmd = tokio::process::Command::new("taskkill");
+                        cmd.args(["/PID", &pid.to_string(), "/T", "/F"])
+                            .creation_flags(CREATE_NO_WINDOW);
+                        cmd.output().await
+                    }
+                    #[cfg(not(windows))]
+                    {
+                        tokio::process::Command::new("kill")
+                            .args(["-9", &pid.to_string()])
+                            .output()
+                            .await
+                    }
+                };
+                match res {
+                    Ok(out) if out.status.success() => {
+                        self.push_diagnostic(
+                            DiagnosticLevel::Info,
+                            "port",
+                            format!("已结束占用端口的进程 PID {pid}"),
+                        )
+                        .await;
+                        IpcResponse::Ok
+                    }
+                    Ok(out) => {
+                        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                        IpcResponse::Error {
+                            message: format!(
+                                "结束进程 PID {pid} 失败: {}",
+                                if !stderr.is_empty() { stderr } else { stdout }
+                            ),
+                        }
+                    }
+                    Err(e) => IpcResponse::Error {
+                        message: format!("执行结束进程失败: {e}"),
+                    },
+                }
+            }
             IpcRequest::StartPreset {
                 profile_id,
                 preset_id,
             } => {
-                let tunnel_ids = {
+                let (tunnel_ids, linked_local_services) = {
                     let cfg = self.config.read().await;
                     let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id) else {
                         return IpcResponse::Error {
@@ -714,7 +767,28 @@ impl CoreFacade {
                             message: format!("场景预设不存在: {preset_id}"),
                         };
                     };
-                    preset.tunnel_ids.clone()
+                    let groups: std::collections::HashSet<&str> = preset
+                        .local_service_groups
+                        .iter()
+                        .map(|s| s.as_str())
+                        .collect();
+                    let svcs: Vec<_> = if groups.is_empty() {
+                        Vec::new()
+                    } else {
+                        cfg.local_services
+                            .iter()
+                            .filter(|s| {
+                                let g = if s.group.trim().is_empty() {
+                                    "默认分组"
+                                } else {
+                                    s.group.trim()
+                                };
+                                groups.contains(g)
+                            })
+                            .cloned()
+                            .collect()
+                    };
+                    (preset.tunnel_ids.clone(), svcs)
                 };
 
                 let mut failed = Vec::new();
@@ -737,6 +811,11 @@ impl CoreFacade {
                             failed.push(format!("{tid}: {message}"));
                         }
                         _ => {}
+                    }
+                }
+                for svc in linked_local_services {
+                    if let Err(err) = self.runner.start_service(&svc, &self.events_tx).await {
+                        failed.push(format!("本地服务 {}: {err:#}", svc.name));
                     }
                 }
                 if failed.is_empty() {
@@ -1868,7 +1947,7 @@ impl CoreFacade {
                 container_name,
                 op,
             } => {
-                let (profile, all_profiles) = {
+                let (profile, all_profiles, alerts) = {
                     let cfg = self.config.read().await;
                     let Some(profile) = cfg.profiles.iter().find(|p| p.id == profile_id).cloned()
                     else {
@@ -1876,7 +1955,7 @@ impl CoreFacade {
                             message: format!("Profile not found: {profile_id}"),
                         };
                     };
-                    (profile, cfg.profiles.clone())
+                    (profile, cfg.profiles.clone(), cfg.alerts.clone())
                 };
                 match self
                     .monitor
@@ -1891,6 +1970,18 @@ impl CoreFacade {
                     .await
                 {
                     Ok(_) => {
+                        let _ = self
+                            .monitor
+                            .collect_containers(
+                                &profile,
+                                &all_profiles,
+                                &self.ssh_pool,
+                                &self.secrets,
+                                false,
+                                &alerts,
+                                &self.events_tx,
+                            )
+                            .await;
                         self.push_diagnostic(
                             DiagnosticLevel::Info,
                             "docker",

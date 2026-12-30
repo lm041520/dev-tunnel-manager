@@ -34,6 +34,28 @@ import { Modal } from "../components/Modal";
 import { SpringSegmented } from "../components/SpringSegmented";
 import { SqlHighlightEditor } from "../components/SqlHighlightEditor";
 import { toCsv } from "../lib/format";
+import { useI18n } from "../lib/i18n";
+
+function formatEnvOverrides(map?: Record<string, string>): string {
+  if (!map) return "";
+  return Object.entries(map)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("\n");
+}
+
+function parseEnvOverrides(text: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eq = line.indexOf("=");
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    const val = line.slice(eq + 1).trim();
+    if (key) out[key] = val;
+  }
+  return out;
+}
 
 interface DataQueryViewProps {
   profile?: ServerProfile;
@@ -89,6 +111,7 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
   onDeleteSnippet,
   onToast,
 }) => {
+  const { t } = useI18n();
   const [dbKind, setDbKind] = useState<DbKind>("postgres");
   const [query, setQuery] = useState(DEFAULT_QUERIES.postgres);
   const [readOnlyLock, setReadOnlyLock] = useState(true);
@@ -151,6 +174,8 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
   const [neo4jPass, setNeo4jPass] = useState("");
   const [pgExe, setPgExe] = useState("");
   const [redisExe, setRedisExe] = useState("");
+  const [cloudOverridesText, setCloudOverridesText] = useState("");
+  const [localOverridesText, setLocalOverridesText] = useState("");
 
   const openSettings = () => {
     if (!profile) return;
@@ -163,6 +188,8 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
     setNeo4jPass("");
     setPgExe(tools.postgres_client_path ?? "");
     setRedisExe(tools.redis_client_path ?? "");
+    setCloudOverridesText(formatEnvOverrides(profile.env_cloud_overrides));
+    setLocalOverridesText(formatEnvOverrides(profile.env_local_overrides));
     setSettingsOpen(true);
   };
 
@@ -202,7 +229,9 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-[19px] font-semibold tracking-tight">轻量查库</h1>
+        <h1 className="text-[19px] font-semibold tracking-tight">
+          {t("轻量查库", "DB Console")}
+        </h1>
 
         <button
           onClick={() => setReadOnlyLock(!readOnlyLock)}
@@ -213,7 +242,7 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
           }`}
         >
           {readOnlyLock ? <Lock className="w-3.5 h-3.5" /> : <LockOpen className="w-3.5 h-3.5" />}
-          {readOnlyLock ? "只读锁：开启" : "只读锁：已解锁"}
+          {readOnlyLock ? t("只读锁：开启", "Read-Only: ON") : t("只读锁：已解锁", "Read-Only: OFF")}
         </button>
       </div>
 
@@ -237,7 +266,7 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] text-[var(--text-secondary)] hover:bg-[var(--hover)] transition cursor-pointer"
             >
               <Copy className="w-3.5 h-3.5" />
-              复制连接串
+              {t("复制连接串", "Copy URI")}
             </button>
             <button
               onClick={() => onLaunchClient(profile.id, dbKind)}
@@ -245,17 +274,17 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
             >
               <ExternalLink className="w-3.5 h-3.5" />
               {dbKind === "neo4j"
-                ? "打开 Neo4j Browser"
+                ? t("打开 Neo4j Browser", "Open Neo4j Browser")
                 : dbKind === "postgres"
-                  ? "唤起 PG 客户端"
-                  : "唤起 Redis 客户端"}
+                  ? t("唤起 PG 客户端", "Launch PG Client")
+                  : t("唤起 Redis 客户端", "Launch Redis Client")}
             </button>
             <button
               onClick={openSettings}
               className="nordic-subtle inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[12px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              连接与 .env 设置
+              {t("连接与 .env 设置", "Connection & .env")}
             </button>
           </div>
         )}
@@ -299,7 +328,7 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
           className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[var(--accent)] hover:bg-[var(--accent)]/10 transition cursor-pointer font-medium"
         >
           <Plus className="w-3.5 h-3.5" />
-          收藏
+          {t("收藏", "Save")}
         </button>
         <button
           onClick={() => setShowHistory(!showHistory)}
@@ -310,7 +339,7 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
           }`}
         >
           <History className="w-3.5 h-3.5" />
-          历史 ({filteredHistory.length})
+          {t("历史", "History")} ({filteredHistory.length})
         </button>
       </div>
 
@@ -382,7 +411,10 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
           onChange={setQuery}
           dbKind={dbKind}
           onExecute={executeWithParams}
-          placeholder="输入 SQL / Cypher / Redis 命令，支持 {{参数名}} 模板占位符..."
+          placeholder={t(
+            "输入 SQL / Cypher / Redis 命令，支持 {{参数名}} 模板占位符...",
+            "Enter SQL / Cypher / Redis query, supports {{param}} placeholders..."
+          )}
         />
 
         {detectedParams.length > 0 && (
@@ -411,7 +443,7 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
 
         <div className="px-4 py-2.5 border-t border-[var(--border)] bg-[var(--subtle)] flex items-center justify-between">
           <span className="text-[11.5px] text-[var(--text-muted)]">
-            {readOnlyLock ? "只读保护中" : "已解锁写操作"}
+            {readOnlyLock ? t("只读保护中", "Read-only guard active") : t("已解锁写操作", "Write operations unlocked")}
           </span>
           <button
             disabled={!profile || isLoading}
@@ -419,7 +451,7 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
             className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-50 transition cursor-pointer shadow-sm"
           >
             <Play className="w-3.5 h-3.5" />
-            {isLoading ? "查询中..." : "执行查询"}
+            {isLoading ? t("查询中...", "Running...") : t("执行查询", "Run Query")}
           </button>
         </div>
       </div>
@@ -592,21 +624,45 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
             >
               <FileSearch className="w-3.5 h-3.5" />
-              预检
+              {t("预检", "Inspect")}
             </button>
             <button
-              onClick={() => onSwitchEnv(profile.id, true)}
+              onClick={() => {
+                if (Object.keys(profile.env_cloud_overrides ?? {}).length === 0) {
+                  openSettings();
+                  onToast(
+                    t(
+                      "尚未配置云端覆盖键值；如云端与本地端口/密码一致则无需改 .env",
+                      "No cloud .env overrides configured; skip if local & cloud share identical ports/passwords"
+                    )
+                  );
+                  return;
+                }
+                onSwitchEnv(profile.id, true);
+              }}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[var(--accent)]/12 text-[var(--accent)] font-medium cursor-pointer"
             >
               <Cloud className="w-3.5 h-3.5" />
-              云端
+              {t("云端", "Cloud")}
             </button>
             <button
-              onClick={() => onSwitchEnv(profile.id, false)}
+              onClick={() => {
+                if (Object.keys(profile.env_local_overrides ?? {}).length === 0) {
+                  openSettings();
+                  onToast(
+                    t(
+                      "尚未配置本地覆盖键值；如云端与本地端口/密码一致则无需改 .env",
+                      "No local .env overrides configured; skip if local & cloud share identical ports/passwords"
+                    )
+                  );
+                  return;
+                }
+                onSwitchEnv(profile.id, false);
+              }}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg nordic-subtle hover:bg-[var(--hover)] cursor-pointer"
             >
               <Laptop className="w-3.5 h-3.5" />
-              本地
+              {t("本地", "Local")}
             </button>
           </div>
         </div>
@@ -787,18 +843,47 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
             </div>
           </div>
 
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
+                {t("云端模式 .env 覆盖键值（可选，每行 KEY=VALUE）", "Cloud Mode .env Overrides (KEY=VALUE)")}
+              </label>
+              <textarea
+                rows={3}
+                value={cloudOverridesText}
+                onChange={(e) => setCloudOverridesText(e.target.value)}
+                placeholder={"DB_HOST=127.0.0.1\nDB_PORT=5432"}
+                className="w-full px-2.5 py-1.5 rounded-lg nordic-subtle font-mono text-[11.5px] outline-none resize-y"
+              />
+            </div>
+            <div>
+              <label className="block text-[11.5px] text-[var(--text-secondary)] mb-1">
+                {t("本地 Docker 模式 .env 覆盖键值（可选，每行 KEY=VALUE）", "Local Docker .env Overrides (KEY=VALUE)")}
+              </label>
+              <textarea
+                rows={3}
+                value={localOverridesText}
+                onChange={(e) => setLocalOverridesText(e.target.value)}
+                placeholder={"DB_HOST=127.0.0.1\nDB_PORT=15432"}
+                className="w-full px-2.5 py-1.5 rounded-lg nordic-subtle font-mono text-[11.5px] outline-none resize-y"
+              />
+            </div>
+          </div>
+
           <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
             <button
               onClick={() => setSettingsOpen(false)}
               className="px-3.5 py-1.5 rounded-lg nordic-subtle cursor-pointer"
             >
-              取消
+              {t("取消", "Cancel")}
             </button>
             <button
               onClick={() => {
                 if (!profile) return;
                 const nextProfile: ServerProfile = {
                   ...profile,
+                  env_cloud_overrides: parseEnvOverrides(cloudOverridesText),
+                  env_local_overrides: parseEnvOverrides(localOverridesText),
                   db: {
                     ...profile.db,
                     pg_user: pgUser.trim() || "postgres",
@@ -822,7 +907,7 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
               }}
               className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
             >
-              保存设置
+              {t("保存设置", "Save Settings")}
             </button>
           </div>
         </div>

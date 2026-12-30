@@ -51,10 +51,16 @@ pub enum IpcRequest {
         tunnel_id: String,
     },
     StopAllTunnels,
-    /// Stops active tunnels for a profile and optionally pauses their linked remote containers.
+    /// Stops active tunnels for a profile and optionally pauses linked remote containers & local services.
     StopAllWithContainers {
         profile_id: String,
         pause_containers: bool,
+        #[serde(default)]
+        stop_local_services: bool,
+    },
+    /// Force-terminates a local process by PID (used for one-click port conflict resolution).
+    KillProcess {
+        pid: u32,
     },
     /// Starts all tunnels defined in a named scene preset (auto-waking linked containers).
     StartPreset {
