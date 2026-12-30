@@ -11,7 +11,23 @@
 
 [English](./README.md) | 简体中文
 
+<br/>
+
+<img src="./docs/screenshots/overview.png" alt="DevTunnelManager 总览与 SSH 隧道" width="900" />
+
 </div>
+
+---
+
+## 界面预览
+
+| 本地多服务进程托管 | 远端 Docker 分组与拖拽排序 |
+| :---: | :---: |
+| ![本地服务托管](./docs/screenshots/local-services.png) | ![容器与磁盘](./docs/screenshots/docker.png) |
+
+| 内置轻量运维 Agent |
+| :---: |
+| ![运维 Agent](./docs/screenshots/agent.png) |
 
 ---
 
@@ -86,7 +102,13 @@ dtm-gui (Tauri 2 + React 19)       dtm (轻量命令行 CLI)
 
 ## 快速开始
 
-### 环境要求
+### 方式一：直接下载预编译版（推荐，免装环境）
+
+前往 [**GitHub Releases**](https://github.com/lm041520/dev-tunnel-manager/releases) 下载 `DevTunnelManager-v0.1.0-windows-x64.zip`，解压后先运行 `dtm-daemon.exe`（常驻系统托盘），再双击 `dtm-gui.exe` 或点击托盘图标即可打开界面。
+
+### 方式二：从源码构建
+
+#### 环境要求
 - **Rust** 1.85+（`rustup`）
 - **Node.js** 20+ 与 `npm`
 - 系统内置 WebView（Windows WebView2 / Linux WebKitGTK / macOS WKWebView）

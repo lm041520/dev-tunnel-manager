@@ -11,7 +11,23 @@
 
 English | [简体中文](./README_CN.md)
 
+<br/>
+
+<img src="./docs/screenshots/overview.png" alt="DevTunnelManager Overview & SSH Tunnels" width="900" />
+
 </div>
+
+---
+
+## Screenshots
+
+| Local Process Runner | Remote Docker & Drag-and-Drop Grouping |
+| :---: | :---: |
+| ![Local Services](./docs/screenshots/local-services.png) | ![Docker Containers](./docs/screenshots/docker.png) |
+
+| Built-In Ops Agent |
+| :---: |
+| ![Ops Agent](./docs/screenshots/agent.png) |
 
 ---
 
@@ -86,7 +102,13 @@ For full design details, see [docs/architecture.md](./docs/architecture.md).
 
 ## Quick Start
 
-### Prerequisites
+### Option 1: Download Pre-built Release (Recommended for Windows)
+
+Download the latest portable zip (`DevTunnelManager-v0.1.0-windows-x64.zip`) from [**GitHub Releases**](https://github.com/lm041520/dev-tunnel-manager/releases), extract it anywhere, and launch `dtm-daemon.exe` followed by `dtm-gui.exe` (or click the system tray icon).
+
+### Option 2: Build from Source
+
+#### Prerequisites
 - **Rust** 1.85+ (`rustup`)
 - **Node.js** 20+ & `npm`
 - Platform WebView (WebView2 on Windows, WebKitGTK on Linux, WKWebView on macOS)
