@@ -22,6 +22,7 @@ import {
   Plug,
   ChevronRight,
   FolderGit2,
+  Quote,
 } from "lucide-react";
 import type {
   AgentChatMessage,
@@ -35,6 +36,13 @@ import { Modal } from "../components/Modal";
 import { SpotlightCard } from "../components/SpotlightCard";
 import { useI18n } from "../lib/i18n";
 
+export interface AgentQuotedLog {
+  id: string;
+  source: string;
+  content: string;
+  lineCount: number;
+}
+
 interface AgentViewProps {
   agentConfig: AgentConfig;
   sessions: AgentSessionSummary[];
@@ -46,6 +54,9 @@ interface AgentViewProps {
   containerGroupOverrides?: Record<string, string>;
   localServices: LocalServiceConfig[];
   tunnels: TunnelRule[];
+  quotedLogs: AgentQuotedLog[];
+  onRemoveQuote: (id: string) => void;
+  onClearQuotes: () => void;
   onSend: (profileId: string | undefined, message: string, images?: string[]) => void;
   onNewSession: (profileId: string | undefined) => void;
   onSelectSession: (sessionId: string) => void;
@@ -118,6 +129,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
   containerGroupOverrides = {},
   localServices,
   tunnels,
+  quotedLogs,
+  onRemoveQuote,
+  onClearQuotes,
   onSend,
   onNewSession,
   onSelectSession,
@@ -279,13 +293,24 @@ export const AgentView: React.FC<AgentViewProps> = ({
     agentConfig.base_url.includes("localhost") ||
     agentConfig.base_url.includes("127.0.0.1");
 
+  useEffect(() => {
+    if (quotedLogs.length > 0) {
+      inputRef.current?.focus();
+    }
+  }, [quotedLogs.length]);
+
   const handleSend = () => {
     const trimmed = draft.trim();
-    if ((!trimmed && attachedImages.length === 0) || busy) return;
+    if ((!trimmed && attachedImages.length === 0 && quotedLogs.length === 0) || busy) return;
     const imgs = attachedImages;
+    const quotesBlock = quotedLogs
+      .map((q) => `[引用日志 · ${q.source} (${q.lineCount} 行)]\n\`\`\`\n${q.content}\n\`\`\``)
+      .join("\n\n");
+    const finalMessage = [trimmed, quotesBlock].filter(Boolean).join("\n\n");
     setDraft("");
     setAttachedImages([]);
-    onSend(activeProfileId, trimmed, imgs);
+    if (quotedLogs.length > 0) onClearQuotes();
+    onSend(activeProfileId, finalMessage, imgs);
   };
 
   return (
@@ -444,6 +469,14 @@ export const AgentView: React.FC<AgentViewProps> = ({
           <>
             {messages.map((msg) => {
               if (msg.role === "user") {
+                const quoteSplit = msg.content.indexOf("[引用日志 · ");
+                const mainText =
+                  quoteSplit >= 0 ? msg.content.slice(0, quoteSplit).trim() : msg.content;
+                const quotePart = quoteSplit >= 0 ? msg.content.slice(quoteSplit).trim() : "";
+                const quoteHeader = quotePart.match(/^\[引用日志 · ([^\]]+)\]/)?.[1];
+                const quoteCode = quotePart
+                  .replace(/^\[引用日志 · [^\]]+\]\s*```[^\n]*\n?/, "")
+                  .replace(/```\s*$/, "");
                 return (
                   <motion.div
                     key={msg.id}
@@ -452,8 +485,23 @@ export const AgentView: React.FC<AgentViewProps> = ({
                     transition={{ type: "spring", stiffness: 420, damping: 32 }}
                     className="flex justify-end"
                   >
-                    <div className="max-w-[75%] px-4 py-2.5 rounded-2xl rounded-br-md bg-[var(--primary-bg)] text-[var(--primary-fg)] text-[13.5px] leading-relaxed shadow-sm">
-                      {msg.content}
+                    <div className="max-w-[75%] space-y-2">
+                      {quoteHeader && (
+                        <details className="rounded-xl bg-[var(--subtle)] border border-[var(--border)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                          <summary className="flex items-center gap-1.5 cursor-pointer select-none font-medium text-[var(--accent)]">
+                            <Quote className="w-3 h-3 shrink-0" />
+                            <span className="truncate">{quoteHeader}</span>
+                          </summary>
+                          <pre className="mt-1.5 font-mono text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap break-all max-h-[180px] overflow-auto">
+                            {quoteCode}
+                          </pre>
+                        </details>
+                      )}
+                      {mainText && (
+                        <div className="px-4 py-2.5 rounded-2xl rounded-br-md bg-[var(--primary-bg)] text-[var(--primary-fg)] text-[13.5px] leading-relaxed shadow-sm">
+                          {mainText}
+                        </div>
+                      )}
                     </div>
                   </motion.div>
                 );
@@ -647,8 +695,36 @@ export const AgentView: React.FC<AgentViewProps> = ({
           ))}
 
         <div className="nordic-card rounded-2xl p-2.5 space-y-2">
-          {attachedImages.length > 0 && (
+          {(quotedLogs.length > 0 || attachedImages.length > 0) && (
             <div className="flex items-center gap-2 flex-wrap px-1.5 pt-0.5">
+              {quotedLogs.map((q) => {
+                const firstLine = q.content.split(/\r?\n/).find((l) => l.trim()) ?? "";
+                return (
+                  <div
+                    key={q.id}
+                    title={q.content}
+                    className="inline-flex items-center gap-1.5 max-w-[360px] px-2.5 py-1 rounded-xl bg-[var(--accent)]/10 border border-[var(--accent)]/25 text-[11.5px] text-[var(--accent)]"
+                  >
+                    <Quote className="w-3 h-3 shrink-0" />
+                    <span className="font-semibold shrink-0">{q.source}</span>
+                    <span className="font-mono text-[10.5px] opacity-75 shrink-0">
+                      ({q.lineCount}{t("行", "L")})
+                    </span>
+                    {firstLine && (
+                      <span className="font-mono text-[11px] text-[var(--text-secondary)] truncate">
+                        {firstLine}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onRemoveQuote(q.id)}
+                      className="p-0.5 rounded-full hover:bg-[var(--accent)]/20 transition cursor-pointer shrink-0"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
               {attachedImages.map((src, idx) => (
                 <div
                   key={idx}
@@ -795,7 +871,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
               className="flex-1 bg-transparent px-1.5 py-1.5 text-[13px] outline-none select-text"
             />
             <button
-              disabled={busy || (!draft.trim() && attachedImages.length === 0)}
+              disabled={busy || (!draft.trim() && attachedImages.length === 0 && quotedLogs.length === 0)}
               onClick={handleSend}
               className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-45 transition cursor-pointer shrink-0"
             >

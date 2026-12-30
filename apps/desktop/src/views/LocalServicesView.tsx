@@ -394,7 +394,7 @@ interface LocalServicesViewProps {
   onReorderServices: (services: LocalServiceConfig[]) => void;
   onFetchLogs: (id: string) => void;
   onClearLogs: (id: string) => void;
-  onAskAgent: (prompt: string) => void;
+  onQuoteToAgent: (quote: { source: string; content: string; lineCount: number }) => void;
 }
 
 export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
@@ -412,7 +412,7 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
   onReorderServices,
   onFetchLogs,
   onClearLogs,
-  onAskAgent,
+  onQuoteToAgent,
 }) => {
   const { t } = useI18n();
   const [modalOpen, setModalOpen] = useState(false);
@@ -799,14 +799,16 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                             .slice(-40)
                             .map((r) => stripAnsi(r))
                             .join("\n");
-                      const trimmed = excerpt.slice(0, 3500);
-                      const prompt = trimmed
-                        ? `请帮我分析本地服务 @${activeLogService.name} 的以下日志报错原因，并给出修复建议：\n\`\`\`\n${trimmed}\n\`\`\``
-                        : `请检查本地服务 @${activeLogService.name} 的运行状态与日志。`;
+                      const trimmed = excerpt.slice(0, 3500).trim();
+                      const lineCount = trimmed ? trimmed.split(/\r?\n/).length : 0;
                       setLogServiceId(null);
-                      onAskAgent(prompt);
+                      onQuoteToAgent({
+                        source: activeLogService.name,
+                        content: trimmed,
+                        lineCount,
+                      });
                     }}
-                    title={t("带选中日志（或最新日志）直接向 Agent 提问", "Send selected or recent logs to Ops Agent")}
+                    title={t("引用选中日志（或最新日志）到 Agent 输入框", "Quote selected or recent logs to Agent")}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-[var(--accent)]/12 text-[var(--accent)] hover:bg-[var(--accent)]/20 transition cursor-pointer"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
@@ -898,13 +900,15 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                             .slice(-40)
                             .map((r) => stripAnsi(r))
                             .join("\n");
-                      const trimmed = excerpt.slice(0, 3500);
-                      const prompt = trimmed
-                        ? `请帮我分析本地服务 @${activeLogService.name} 的以下日志报错原因，并给出修复建议：\n\`\`\`\n${trimmed}\n\`\`\``
-                        : `请检查本地服务 @${activeLogService.name} 的运行状态与日志。`;
+                      const trimmed = excerpt.slice(0, 3500).trim();
+                      const lineCount = trimmed ? trimmed.split(/\r?\n/).length : 0;
                       setLogCtxMenu(null);
                       setLogServiceId(null);
-                      onAskAgent(prompt);
+                      onQuoteToAgent({
+                        source: activeLogService.name,
+                        content: trimmed,
+                        lineCount,
+                      });
                     }}
                     className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg text-left text-[var(--accent)] font-medium hover:bg-[var(--accent)]/10 transition cursor-pointer"
                   >

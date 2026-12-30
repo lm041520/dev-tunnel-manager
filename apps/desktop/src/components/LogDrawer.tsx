@@ -12,6 +12,12 @@ import {
 } from "lucide-react";
 import { useI18n } from "../lib/i18n";
 
+export interface LogQuotePayload {
+  source: string;
+  content: string;
+  lineCount: number;
+}
+
 interface LogDrawerProps {
   open: boolean;
   containerName: string;
@@ -20,7 +26,7 @@ interface LogDrawerProps {
   onChangeTail: (tail: number) => void;
   onRefresh: () => void;
   onRestart: () => void;
-  onAskAgent: (prompt: string) => void;
+  onQuoteToAgent: (quote: LogQuotePayload) => void;
   onClose: () => void;
   onToast: (msg: string) => void;
 }
@@ -35,7 +41,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   onChangeTail,
   onRefresh,
   onRestart,
-  onAskAgent,
+  onQuoteToAgent,
   onClose,
   onToast,
 }) => {
@@ -108,13 +114,15 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
           const src = errorLines.length > 0 ? errorLines.slice(-30) : lines.slice(-40);
           return src.map((l) => l.text).join("\n");
         })();
-    const trimmed = excerpt.slice(0, 3500);
-    const prompt = trimmed
-      ? `请帮我分析远端容器 @${containerName} 的以下日志报错原因，并给出排查或修复建议：\n\`\`\`\n${trimmed}\n\`\`\``
-      : `请检查远端容器 @${containerName} 的最近日志和健康状态，看看有没有异常。`;
+    const trimmed = excerpt.slice(0, 3500).trim();
+    const lineCount = trimmed ? trimmed.split(/\r?\n/).length : 0;
     setCtxMenu(null);
     onClose();
-    onAskAgent(prompt);
+    onQuoteToAgent({
+      source: containerName,
+      content: trimmed,
+      lineCount,
+    });
   };
 
   return (

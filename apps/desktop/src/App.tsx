@@ -64,7 +64,7 @@ import { LocalServicesView } from "./views/LocalServicesView";
 import { DiagnosticsView } from "./views/DiagnosticsView";
 import { DataQueryView } from "./views/DataQueryView";
 import { SyncView } from "./views/SyncView";
-import { AgentView } from "./views/AgentView";
+import { AgentView, type AgentQuotedLog } from "./views/AgentView";
 
 type TabId = "overview" | "local" | "docker" | "diagnostics" | "data" | "sync" | "agent";
 
@@ -153,6 +153,25 @@ export const App: React.FC = () => {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
   const [localServiceLogs, setLocalServiceLogs] = useState<Record<string, string[]>>({});
+  const [agentQuotes, setAgentQuotes] = useState<AgentQuotedLog[]>([]);
+
+  const handleQuoteToAgent = useCallback(
+    (q: { source: string; content: string; lineCount: number }) => {
+      if (q.content) {
+        setAgentQuotes((prev) => [
+          ...prev.slice(-2),
+          {
+            id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            source: q.source,
+            content: q.content,
+            lineCount: q.lineCount,
+          },
+        ]);
+      }
+      setActiveTab("agent");
+    },
+    []
+  );
 
   // Add server profile form
   const [srvName, setSrvName] = useState("");
@@ -982,15 +1001,7 @@ export const App: React.FC = () => {
                 await callAction({ type: "clear_local_service_logs", service_id: id });
                 setLocalServiceLogs((prev) => ({ ...prev, [id]: [] }));
               }}
-              onAskAgent={(prompt) => {
-                setActiveTab("agent");
-                callAction({
-                  type: "agent_send_message",
-                  profile_id: activeProfile?.id ?? null,
-                  message: prompt,
-                  images: [],
-                });
-              }}
+              onQuoteToAgent={handleQuoteToAgent}
             />
           )}
 
@@ -1281,6 +1292,11 @@ export const App: React.FC = () => {
               }
               localServices={snapshot.config.local_services ?? []}
               tunnels={activeProfile?.tunnels ?? []}
+              quotedLogs={agentQuotes}
+              onRemoveQuote={(id) =>
+                setAgentQuotes((prev) => prev.filter((q) => q.id !== id))
+              }
+              onClearQuotes={() => setAgentQuotes([])}
               onSend={(pid, message, images) =>
                 callAction({
                   type: "agent_send_message",
@@ -1504,15 +1520,7 @@ export const App: React.FC = () => {
             `已重启容器 ${logsDrawer.name}`
           );
         }}
-        onAskAgent={(prompt) => {
-          setActiveTab("agent");
-          callAction({
-            type: "agent_send_message",
-            profile_id: activeProfile?.id ?? null,
-            message: prompt,
-            images: [],
-          });
-        }}
+        onQuoteToAgent={handleQuoteToAgent}
         onClose={() => setLogsDrawer(null)}
         onToast={(m) => showToast(m)}
       />
