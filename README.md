@@ -72,8 +72,9 @@ Running PostgreSQL, Neo4j, Redis, and Elasticsearch locally in Docker easily eat
 - **Git-Style Push / Pull / Read-Only Backup**: explicit directional sync over a dedicated isolated SSH session, automatic rolling local snapshots (last 5 kept) before overwrite, and guaranteed cleanup on failure or cancellation.
 
 ### 6. Built-In Ops Agent with Local Markdown Memory
-- OpenAI-compatible Ops Agent (works with DeepSeek, OpenAI, or any compatible endpoint) with allowlisted structured tools—**no raw shell access**.
+- OpenAI-compatible Ops Agent (works with DeepSeek, OpenAI, or any compatible endpoint) with 25+ allowlisted structured tools covering tunnels, Docker, local services, DB queries, cloud checkpoints, sync, and `.env` switching—**no raw shell access**.
 - Tiered L1 / L2 / L3 permission model with explicit approval prompts for high-impact operations and `audit.jsonl` logging.
+- Cascading `@` mentions (containers, local services, tunnels), `Ctrl+V` screenshot vision input, floating selection quote pill (`Ctrl+L`), formatted tool result tables, and bilingual **English / 中文** UI toggle.
 - SQLite-backed multi-session history and transparent local Markdown long-term memory (`memory/MEMORY.md` & `memory/servers/<id>.md`) with on-demand LLM deduplication/consolidation.
 
 ---
@@ -104,7 +105,7 @@ For full design details, see [docs/architecture.md](./docs/architecture.md).
 
 ### Option 1: Download Pre-built Release (Recommended for Windows)
 
-Download the latest portable zip (`DevTunnelManager-v0.1.0-windows-x64.zip`) from [**GitHub Releases**](https://github.com/lm041520/dev-tunnel-manager/releases), extract it anywhere, and launch `dtm-daemon.exe` followed by `dtm-gui.exe` (or click the system tray icon).
+Download the latest portable zip (`DevTunnelManager-v0.1.0-windows-x64.zip`) from [**GitHub Releases**](https://github.com/lm041520/dev-tunnel-manager/releases), extract it anywhere, and double-click `DevTunnelManager.exe` (it automatically launches `dtm-daemon.exe` silently in the system tray).
 
 ### Option 2: Build from Source
 

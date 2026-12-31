@@ -72,8 +72,9 @@
 - **Git 式手动 Push / Pull / 只读备份**：独立 SSH 专用会话流式传输、覆盖前自动保留最近 5 份本地可回滚快照、失败或取消强制执行远端清理与容器恢复。
 
 ### 6. 内置轻量运维 Agent 与本地 Markdown 长期记忆
-- 兼容 OpenAI 协议（支持 DeepSeek、OpenAI 及各类兼容端点），仅注册结构化白名单 Tool，**严禁暴露裸 Shell**。
+- 兼容 OpenAI 协议（支持 DeepSeek、OpenAI 及各类兼容端点），内置 25+ 结构化白名单 Tool（覆盖隧道、Docker、本地服务、只读查库、云端快照、数据同步与 `.env` 切换），**严禁暴露裸 Shell**。
 - L1（只读）/ L2（可逆调度）/ L3（高危审批）分级权限闸门，高危操作写入 `audit.jsonl`。
+- 支持 `@` 级联提及容器/服务/隧道、`Ctrl+V` 粘贴截图分析、划词悬浮引用（`Ctrl+L`）、查库结果迷你表格展示以及**中英双语界面切换**。
 - SQLite 多会话历史记录 + 透明可读的本地 Markdown 长期记忆本（`memory/MEMORY.md` 与 `memory/servers/<id>.md`），支持按需调用 LLM 智能整理去重。
 
 ---
@@ -104,7 +105,7 @@ dtm-gui (Tauri 2 + React 19)       dtm (轻量命令行 CLI)
 
 ### 方式一：直接下载预编译版（推荐，免装环境）
 
-前往 [**GitHub Releases**](https://github.com/lm041520/dev-tunnel-manager/releases) 下载 `DevTunnelManager-v0.1.0-windows-x64.zip`，解压后先运行 `dtm-daemon.exe`（常驻系统托盘），再双击 `dtm-gui.exe` 或点击托盘图标即可打开界面。
+前往 [**GitHub Releases**](https://github.com/lm041520/dev-tunnel-manager/releases) 下载 `DevTunnelManager-v0.1.0-windows-x64.zip`，解压后直接双击 `DevTunnelManager.exe` 即可打开使用（会自动静默拉起同目录的 `dtm-daemon.exe` 后台守护进程）。
 
 ### 方式二：从源码构建
 
