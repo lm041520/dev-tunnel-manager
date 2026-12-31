@@ -90,7 +90,7 @@ fn default_agent_model() -> String {
     "gpt-4o-mini".to_string()
 }
 fn default_agent_max_steps() -> usize {
-    6
+    20
 }
 
 impl Default for AgentConfig {

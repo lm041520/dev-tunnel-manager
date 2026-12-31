@@ -995,7 +995,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                       ...agentConfig,
                       base_url: baseUrl.trim(),
                       model: model.trim(),
-                      max_tool_steps: Math.max(1, Math.min(10, parseInt(maxSteps, 10) || 6)),
+                      max_tool_steps: Math.max(1, Math.min(30, parseInt(maxSteps, 10) || 20)),
                     },
                     apiKey.trim() || undefined
                   );

@@ -978,7 +978,7 @@ Core Rules:
         }
 
         let tools = build_tool_schemas();
-        let max_steps = agent_cfg.max_tool_steps.clamp(1, 10);
+        let max_steps = agent_cfg.max_tool_steps.clamp(1, 30);
         let endpoint = resolve_chat_completions_url(&base_url);
 
         for _step in 0..max_steps {
