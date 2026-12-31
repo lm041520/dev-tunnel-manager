@@ -376,6 +376,23 @@ pub struct CloudCheckpointProgress {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct LocalHostMetrics {
+    pub cpu_percent: f32,
+    pub mem_used_mb: u64,
+    pub mem_total_mb: u64,
+    pub mem_percent: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentTokenUsage {
+    pub prompt_tokens: u64,
+    pub cached_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+    pub requests: u32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FullSnapshot {
     pub config: AppConfig,
     pub tunnels: Vec<TunnelRuntimeStatus>,
@@ -393,6 +410,10 @@ pub struct FullSnapshot {
     pub agent_messages: Vec<AgentChatMessage>,
     #[serde(default)]
     pub agent_busy: bool,
+    #[serde(default)]
+    pub agent_usage: AgentTokenUsage,
+    #[serde(default)]
+    pub local_host_metrics: Option<LocalHostMetrics>,
     #[serde(default)]
     pub query_history: Vec<QueryHistoryEntry>,
     /// Custom user-created container groups keyed by `profile_id`.

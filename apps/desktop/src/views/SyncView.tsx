@@ -20,6 +20,7 @@ import {
   Trash2,
   Database,
   Pencil,
+  X,
 } from "lucide-react";
 import type {
   CloudCheckpointInfo,
@@ -31,7 +32,6 @@ import type {
 } from "../types";
 import { Modal } from "../components/Modal";
 import { SpotlightCard } from "../components/SpotlightCard";
-import { SpringSegmented } from "../components/SpringSegmented";
 import { formatBytes, formatTime } from "../lib/format";
 import { useI18n } from "../lib/i18n";
 
@@ -105,6 +105,8 @@ export const SyncView: React.FC<SyncViewProps> = ({
   const [rollbackId, setRollbackId] = useState<string | null>(null);
   const [renameSnap, setRenameSnap] = useState<{ id: string; label: string } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [dismissedSyncAt, setDismissedSyncAt] = useState<string | null>(null);
+  const [dismissedCkptAt, setDismissedCkptAt] = useState<string | null>(null);
 
   const profileSnapshots = profile
     ? snapshotStats.items.filter((s) => s.profile_id === profile.id)
@@ -137,28 +139,44 @@ export const SyncView: React.FC<SyncViewProps> = ({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
+      {/* Header with Clean Underline Sub-Tabs */}
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border)] pb-2.5">
+        <div className="flex items-center gap-6">
           <h1 className="text-[19px] font-semibold tracking-tight">
-            {t("数据同步与实验快照", "Data Sync & Checkpoints")}
+            {t("数据同步", "Data Sync")}
           </h1>
-          <SpringSegmented
-            id="sync-subtab"
-            value={subTab}
-            onChange={setSubTab}
-            options={[
-              {
-                value: "sync",
-                label: t("本地 / 云端同步", "Local ↔ Cloud Sync"),
-                icon: <ArrowDown className="w-3.5 h-3.5" />,
-              },
-              {
-                value: "checkpoints",
-                label: t("云端实验快照", "Cloud Checkpoints"),
-                icon: <BookmarkCheck className="w-3.5 h-3.5" />,
-              },
-            ]}
-          />
+          <div className="flex items-center gap-1">
+            {(
+              [
+                ["sync", t("本地 / 云端同步", "Local ↔ Cloud"), ArrowDown],
+                ["checkpoints", t("云端实验快照", "Cloud Checkpoints"), BookmarkCheck],
+              ] as const
+            ).map(([id, label, Icon]) => {
+              const active = subTab === id;
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setSubTab(id)}
+                  className={`relative inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium transition cursor-pointer ${
+                    active
+                      ? "text-[var(--accent)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover)]"
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span>{label}</span>
+                  {active && (
+                    <motion.span
+                      layoutId="sync-tab-underline"
+                      transition={{ type: "spring", stiffness: 420, damping: 34 }}
+                      className="absolute left-2 right-2 -bottom-[11px] h-[2px] rounded-full bg-[var(--accent)]"
+                    />
+                  )}
+                </button>
+              );
+            })}
+          </div>
         </div>
         {profile && (
           <div className="flex items-center gap-2">
@@ -170,7 +188,7 @@ export const SyncView: React.FC<SyncViewProps> = ({
                   setCkptNote("");
                   setCkptModalOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-50 transition cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-[12.5px] font-medium bg-gradient-to-br from-[#4f6cf5] to-[#6366f1] text-white shadow-[0_4px_12px_rgba(99,102,241,0.25)] hover:opacity-95 disabled:opacity-50 transition cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 {t("新建实验快照", "New Checkpoint")}
@@ -178,10 +196,10 @@ export const SyncView: React.FC<SyncViewProps> = ({
             )}
             <button
               onClick={openSettings}
-              className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12.5px] font-medium hover:bg-[var(--hover)] transition cursor-pointer"
+              className="nordic-card inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-[12px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
             >
               <SlidersHorizontal className="w-3.5 h-3.5" />
-              {t("容器映射配置", "Container Mapping")}
+              {t("容器映射", "Mapping")}
             </button>
           </div>
         )}
@@ -190,51 +208,70 @@ export const SyncView: React.FC<SyncViewProps> = ({
       {/* Sub-tab 1: Cloud Server-Side Experiment Checkpoints */}
       {subTab === "checkpoints" && (
         <div className="space-y-4">
-          {cloudProgress && (
-            <SpotlightCard className="p-4 space-y-2">
-              <div className="flex items-center justify-between text-[12.5px]">
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 whitespace-nowrap ${
-                      cloudProgress.message.includes("失败")
-                        ? "bg-rose-500/15 text-rose-600"
+          {cloudProgress &&
+            (cloudProgress.is_running || dismissedCkptAt !== cloudProgress.updated_at) && (
+            <SpotlightCard className="p-4">
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 whitespace-nowrap ${
+                        cloudProgress.message.includes("失败")
+                          ? "bg-rose-500/15 text-rose-600"
+                          : !cloudProgress.is_running
+                            ? "bg-emerald-500/15 text-emerald-600"
+                            : "bg-[var(--accent)]/15 text-[var(--accent)]"
+                      }`}
+                    >
+                      {cloudProgress.message.includes("失败")
+                        ? t("失败", "Failed")
                         : !cloudProgress.is_running
-                          ? "bg-emerald-500/15 text-emerald-600"
-                          : "bg-[var(--accent)]/15 text-[var(--accent)]"
-                    }`}
-                  >
-                    {cloudProgress.message.includes("失败")
-                      ? "失败"
-                      : !cloudProgress.is_running
-                        ? "已完成"
-                        : cloudProgress.action === "restore"
-                          ? "回滚中"
-                          : "快照中"}
-                  </span>
-                  <span className="font-semibold tabular-nums">
-                    {Math.round(cloudProgress.percent)}%
-                  </span>
-                  <span className="text-[var(--text-secondary)]">{cloudProgress.message}</span>
+                          ? t("已完成", "Done")
+                          : cloudProgress.action === "restore"
+                            ? t("回滚中", "Restoring")
+                            : t("快照中", "Saving")}
+                    </span>
+                    <span className="font-semibold tabular-nums shrink-0">
+                      {Math.round(cloudProgress.percent)}%
+                    </span>
+                    <span className="text-[var(--text-secondary)] truncate">
+                      {cloudProgress.message}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                      {formatTime(cloudProgress.updated_at)}
+                    </span>
+                    {!cloudProgress.is_running && (
+                      <button
+                        type="button"
+                        onClick={() => setDismissedCkptAt(cloudProgress.updated_at)}
+                        className="p-0.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                  {formatTime(cloudProgress.updated_at)}
-                </span>
-              </div>
-              <div className="h-1.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden">
-                <motion.div
-                  className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-emerald-500"
-                  animate={{ width: `${Math.min(100, Math.max(0, cloudProgress.percent))}%` }}
-                  transition={{ type: "spring", stiffness: 200, damping: 28 }}
-                />
+                <div className="h-1.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden">
+                  <motion.div
+                    className="h-full rounded-full bg-gradient-to-r from-[#4f6cf5] to-emerald-500"
+                    animate={{ width: `${Math.min(100, Math.max(0, cloudProgress.percent))}%` }}
+                    transition={{ type: "spring", stiffness: 200, damping: 28 }}
+                  />
+                </div>
               </div>
             </SpotlightCard>
           )}
 
           <div className="flex items-center justify-between">
-            <div className="flex items-center gap-2 text-[12.5px] text-[var(--text-secondary)]">
+            <div className="flex items-center gap-2 text-[12px] text-[var(--text-muted)]">
               <Database className="w-3.5 h-3.5 text-[var(--accent)]" />
               <span>
-                直接存储于云端本机磁盘，不走公网下载，实验前打点、失败后秒级回滚
+                {t(
+                  "直接存储于云端本机磁盘，不走公网下载，实验前打点、失败后秒级回滚",
+                  "Stored directly on the remote server disk — zero bandwidth transfer, instant rollback"
+                )}
               </span>
             </div>
             {profile && (
@@ -243,7 +280,7 @@ export const SyncView: React.FC<SyncViewProps> = ({
                 className="inline-flex items-center gap-1 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] cursor-pointer"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
-                刷新列表
+                {t("刷新", "Refresh")}
               </button>
             )}
           </div>
@@ -252,68 +289,92 @@ export const SyncView: React.FC<SyncViewProps> = ({
             {cloudCheckpoints.length === 0 ? (
               <div className="p-10 text-center space-y-2.5">
                 <BookmarkCheck className="w-8 h-8 mx-auto text-[var(--text-muted)]" />
-                <div className="text-[13.5px] font-medium">暂无云端实验快照</div>
+                <div className="text-[13.5px] font-medium">
+                  {t("暂无云端实验快照", "No cloud checkpoints yet")}
+                </div>
                 <div className="text-[12px] text-[var(--text-muted)]">
-                  点击右上角「新建实验快照」，可在跑算法/迁移/写入实验前一键保存 PG 与 Neo4j 状态。
+                  {t(
+                    "点击右上角「新建实验快照」，可在跑算法/迁移/写入实验前一键保存 PG 与 Neo4j 状态。",
+                    'Click "New Checkpoint" to snapshot PostgreSQL & Neo4j before running experiments.'
+                  )}
                 </div>
               </div>
             ) : (
-              cloudCheckpoints.map((ckpt) => (
-                <div
-                  key={ckpt.id}
-                  className="px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[var(--hover)]/60 transition"
-                >
-                  <div className="min-w-0 space-y-1">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-[13.5px] font-semibold">{ckpt.name}</span>
-                      {ckpt.pg_container && (
-                        <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-blue-500/12 text-blue-600">
-                          PG · {formatBytes(ckpt.pg_size_bytes)}
-                        </span>
-                      )}
-                      {ckpt.neo4j_container && (
-                        <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-600">
-                          Neo4j · {formatBytes(ckpt.neo4j_size_bytes)}
-                        </span>
-                      )}
-                      <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
-                        合计 {formatBytes(ckpt.total_bytes)}
-                      </span>
-                    </div>
-                    <div className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-2 flex-wrap">
-                      <span className="font-mono">{ckpt.id}</span>
-                      <span>·</span>
-                      <span>{new Date(ckpt.created_at).toLocaleString("zh-CN")}</span>
-                      {ckpt.note && (
-                        <>
+              cloudCheckpoints.map((ckpt) => {
+                const dbCount = (ckpt.pg_container ? 1 : 0) + (ckpt.neo4j_container ? 1 : 0);
+                return (
+                  <div
+                    key={ckpt.id}
+                    className="group px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[var(--hover)]/60 transition"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-9 h-9 rounded-xl bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                        <BookmarkCheck className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 space-y-0.5">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
+                            {ckpt.name}
+                          </span>
+                          {ckpt.pg_container && (
+                            <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400">
+                              PG{dbCount > 1 ? ` ${formatBytes(ckpt.pg_size_bytes)}` : ""}
+                            </span>
+                          )}
+                          {ckpt.neo4j_container && (
+                            <span className="font-mono text-[10.5px] px-1.5 py-0.5 rounded-md bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+                              Neo4j{dbCount > 1 ? ` ${formatBytes(ckpt.neo4j_size_bytes)}` : ""}
+                            </span>
+                          )}
+                        </div>
+                        <div
+                          title={ckpt.id}
+                          className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-1.5 flex-wrap"
+                        >
+                          <span className="tabular-nums">
+                            {new Date(ckpt.created_at).toLocaleString("zh-CN", {
+                              month: "2-digit",
+                              day: "2-digit",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </span>
                           <span>·</span>
-                          <span className="text-[var(--text-secondary)]">{ckpt.note}</span>
-                        </>
-                      )}
+                          <span className="font-mono">{formatBytes(ckpt.total_bytes)}</span>
+                          {ckpt.note && (
+                            <>
+                              <span>·</span>
+                              <span className="text-[var(--text-secondary)] truncate max-w-[260px]">
+                                {ckpt.note}
+                              </span>
+                            </>
+                          )}
+                        </div>
+                      </div>
                     </div>
+                    {profile && (
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          disabled={isCkptRunning}
+                          onClick={() => setRestoreCkpt(ckpt)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/18 border border-amber-500/20 disabled:opacity-50 transition cursor-pointer"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          {t("回滚", "Restore")}
+                        </button>
+                        <button
+                          disabled={isCkptRunning}
+                          onClick={() => onDeleteCheckpoint(profile.id, ckpt.id)}
+                          title={t("删除快照释放云端磁盘", "Delete checkpoint")}
+                          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  {profile && (
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        disabled={isCkptRunning}
-                        onClick={() => setRestoreCkpt(ckpt)}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-amber-500/12 text-amber-600 hover:bg-amber-500/20 disabled:opacity-50 transition cursor-pointer"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        一键回滚
-                      </button>
-                      <button
-                        disabled={isCkptRunning}
-                        onClick={() => onDeleteCheckpoint(profile.id, ckpt.id)}
-                        title="删除快照释放云端磁盘"
-                        className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         </div>
@@ -324,7 +385,7 @@ export const SyncView: React.FC<SyncViewProps> = ({
         <div className="space-y-5">
       {profile && (
         <SpotlightCard
-          className="p-5 space-y-5"
+          className="p-5"
           spotlightColor={
             direction === "push"
               ? "rgba(225, 29, 72, 0.10)"
@@ -333,125 +394,145 @@ export const SyncView: React.FC<SyncViewProps> = ({
                 : "rgba(79, 108, 245, 0.11)"
           }
         >
-          {/* Top Row: Spring Segmented Direction + DB Chips */}
+          <div className="space-y-4">
+          {/* Row 1: Soft Direction Selector + Compact DB Scope Toggles */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <SpringSegmented
-              id="sync-direction"
-              value={direction}
-              onChange={setDirection}
-              options={[
-                {
-                  value: "pull",
-                  label: "Pull 云端 → 本地",
-                  icon: <ArrowDown className="w-3.5 h-3.5" />,
-                },
-                {
-                  value: "push",
-                  label: "Push 本地 → 云端",
-                  icon: <ArrowUp className="w-3.5 h-3.5" />,
-                },
-                {
-                  value: "backup_only",
-                  label: "仅只读备份",
-                  icon: <Archive className="w-3.5 h-3.5" />,
-                },
-              ]}
-            />
+            <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[var(--subtle)] border border-[var(--border)]">
+              {(
+                [
+                  {
+                    value: "pull" as SyncDirection,
+                    label: t("Pull 拉取到本地", "Pull to Local"),
+                    icon: ArrowDown,
+                    activeCls:
+                      "bg-white dark:bg-[#1e2433] text-[var(--accent)] shadow-xs",
+                  },
+                  {
+                    value: "push" as SyncDirection,
+                    label: t("Push 推送到云端", "Push to Cloud"),
+                    icon: ArrowUp,
+                    activeCls:
+                      "bg-white dark:bg-[#1e2433] text-rose-600 dark:text-rose-400 shadow-xs",
+                  },
+                  {
+                    value: "backup_only" as SyncDirection,
+                    label: t("仅只读备份", "Backup Only"),
+                    icon: Archive,
+                    activeCls:
+                      "bg-white dark:bg-[#1e2433] text-emerald-600 dark:text-emerald-400 shadow-xs",
+                  },
+                ]
+              ).map((opt) => {
+                const Icon = opt.icon;
+                const active = direction === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setDirection(opt.value)}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[12px] font-medium transition cursor-pointer ${
+                      active
+                        ? opt.activeCls
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{opt.label}</span>
+                  </button>
+                );
+              })}
+            </div>
 
             <div className="flex items-center gap-1.5">
-              {[
-                ["PostgreSQL", pg, setPg],
-                ["Neo4j", neo4j, setNeo4j],
-                ["Redis", redis, setRedis],
-              ].map(([label, active, setter]) => (
+              {(
+                [
+                  ["PostgreSQL", pg, setPg],
+                  ["Neo4j", neo4j, setNeo4j],
+                  ["Redis", redis, setRedis],
+                ] as const
+              ).map(([label, active, setter]) => (
                 <button
-                  key={label as string}
-                  onClick={() => (setter as (v: boolean) => void)(!(active as boolean))}
-                  className={`px-3 py-1.5 rounded-xl text-[12px] font-medium transition-all cursor-pointer border ${
+                  key={label}
+                  type="button"
+                  onClick={() => setter(!active)}
+                  className={`px-2.5 py-1 rounded-lg text-[12px] font-medium transition cursor-pointer border ${
                     active
-                      ? "bg-[var(--accent)]/12 text-[var(--accent)] border-[var(--accent)]/35 shadow-xs"
-                      : "nordic-subtle text-[var(--text-secondary)] border-transparent hover:border-[var(--border-strong)]"
+                      ? "bg-[var(--accent)]/10 text-[var(--accent)] border-[var(--accent)]/30"
+                      : "bg-transparent text-[var(--text-muted)] border-[var(--border)] hover:text-[var(--text-primary)] hover:border-[var(--border-strong)]"
                   }`}
                 >
                   {active ? "✓ " : ""}
-                  {label as string}
+                  {label}
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Visual Cloud <-> Local Topology Flow Diagram */}
-          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-4 p-4 rounded-2xl nordic-subtle">
+          {/* Row 2: De-boxed Clean Cloud <-> Local Mapping Preview */}
+          <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-4">
             {/* Cloud Node */}
-            <div className="liquid-glass rounded-xl p-3.5 flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-blue-500/12 text-blue-600 flex items-center justify-center shrink-0">
-                <Cloud className="w-5 h-5" />
+            <div className="rounded-xl px-4 py-3 bg-[var(--subtle)]/70 border border-[var(--border)] flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-blue-500/12 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                <Cloud className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <div className="text-[11px] text-[var(--text-muted)] font-medium">
-                  云端底座 · {profile.name}
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {t("云端", "Cloud")} · {profile.name}
                 </div>
-                <div className="font-mono text-[12.5px] font-semibold truncate mt-0.5">
+                <div className="font-mono text-[12.5px] font-semibold truncate mt-0.5 text-[var(--text-primary)]">
                   {[
                     pg ? profile.sync.remote_pg_container : null,
                     neo4j ? profile.sync.remote_neo4j_container : null,
                     redis ? "redis" : null,
                   ]
                     .filter(Boolean)
-                    .join(" · ") || "未选择数据库"}
+                    .join(" · ") || t("未选择数据库", "No database selected")}
                 </div>
               </div>
             </div>
 
-            {/* Animated Flow Conduit */}
-            <div className="flex flex-col items-center gap-1.5 px-2 min-w-[130px]">
-              <span
-                className={`inline-flex items-center gap-1 text-[11px] font-semibold px-2.5 py-0.5 rounded-full ${
+            {/* Clean Directional Indicator */}
+            <div className="flex flex-col items-center gap-1 px-1 min-w-[76px]">
+              <div
+                className={`w-8 h-8 rounded-full flex items-center justify-center border ${
                   direction === "push"
-                    ? "bg-rose-500/12 text-rose-600"
+                    ? "bg-rose-500/10 text-rose-600 border-rose-500/20"
                     : direction === "backup_only"
-                      ? "bg-emerald-500/12 text-emerald-600"
-                      : "bg-[var(--accent)]/12 text-[var(--accent)]"
+                      ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/20"
+                      : "bg-[var(--accent)]/10 text-[var(--accent)] border-[var(--accent)]/20"
                 }`}
               >
                 {direction === "push" ? (
-                  <>
-                    <ArrowLeft className="w-3 h-3" /> Push 覆盖云端
-                  </>
-                ) : direction === "backup_only" ? (
-                  <>
-                    <ArrowRight className="w-3 h-3" /> 只读流式归档
-                  </>
+                  <ArrowLeft className="w-4 h-4" />
                 ) : (
-                  <>
-                    <ArrowRight className="w-3 h-3" /> Pull 同步本地
-                  </>
+                  <ArrowRight className="w-4 h-4" />
                 )}
-              </span>
-              <div
-                className={`h-[3px] w-full rounded-full ${
-                  direction === "push" ? "sync-beam-reverse" : "sync-beam"
-                }`}
-              />
-              <span className="text-[10.5px] text-[var(--text-muted)]">
-                独立 SSH 专用管道
-              </span>
+              </div>
+              {isRunning && (
+                <div
+                  className={`h-[2px] w-14 rounded-full ${
+                    direction === "push" ? "sync-beam-reverse" : "sync-beam"
+                  }`}
+                />
+              )}
             </div>
 
             {/* Local Node */}
-            <div className="liquid-glass rounded-xl p-3.5 flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-500/12 text-emerald-600 flex items-center justify-center shrink-0">
+            <div className="rounded-xl px-4 py-3 bg-[var(--subtle)]/70 border border-[var(--border)] flex items-center gap-3 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-emerald-500/12 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
                 {direction === "backup_only" ? (
-                  <Archive className="w-5 h-5" />
+                  <Archive className="w-4 h-4" />
                 ) : (
-                  <Laptop className="w-5 h-5" />
+                  <Laptop className="w-4 h-4" />
                 )}
               </div>
               <div className="min-w-0">
-                <div className="text-[11px] text-[var(--text-muted)] font-medium">
-                  {direction === "backup_only" ? "本地归档目录" : "本地 Docker 容器"}
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {direction === "backup_only"
+                    ? t("本地归档目录", "Local Archive")
+                    : t("本地 Docker", "Local Docker")}
                 </div>
-                <div className="font-mono text-[12.5px] font-semibold truncate mt-0.5">
+                <div className="font-mono text-[12.5px] font-semibold truncate mt-0.5 text-[var(--text-primary)]">
                   {direction === "backup_only"
                     ? "snapshots/"
                     : [
@@ -460,87 +541,121 @@ export const SyncView: React.FC<SyncViewProps> = ({
                         redis ? "redis" : null,
                       ]
                         .filter(Boolean)
-                        .join(" · ") || "未选择数据库"}
+                        .join(" · ") || t("未选择数据库", "No database selected")}
                 </div>
               </div>
             </div>
           </div>
 
-          {/* Action Bar */}
-          <div className="flex items-center justify-between pt-1">
-            <div className="flex items-center gap-3">
-              {isRunning ? (
-                <button
-                  onClick={onCancelSync}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium bg-rose-600 text-white hover:bg-rose-700 transition cursor-pointer shadow-sm"
-                >
-                  <StopCircle className="w-4 h-4" />
-                  取消同步并善后
-                </button>
-              ) : (
-                <button
-                  onClick={() => {
-                    if (!pg && !neo4j && !redis) {
-                      onToast("请至少选择一个数据库", true);
-                      return;
-                    }
-                    if (direction === "backup_only") {
-                      onStartSync(profile.id, direction, pg, neo4j, redis);
-                    } else {
-                      setConfirmSync(true);
-                    }
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium transition cursor-pointer shadow-sm ${
-                    direction === "push"
-                      ? "bg-rose-600 text-white hover:bg-rose-700"
-                      : "bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90"
-                  }`}
-                >
-                  {direction === "pull"
-                    ? "开始 Pull 拉取"
-                    : direction === "push"
-                      ? "开始 Push 推送"
-                      : "立即只读备份"}
-                </button>
+          {/* Row 3: Clean Action Footer (Single Primary CTA on the Right) */}
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-[var(--border)]/70">
+            <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-muted)]">
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              {t(
+                "独立 SSH 专用管道 · 覆盖前自动保留本地快照 · 异常自动清理",
+                "Isolated SSH stream · Auto pre-overwrite snapshot · Guaranteed cleanup"
               )}
-              <span className="inline-flex items-center gap-1 text-[11.5px] text-[var(--text-muted)]">
-                <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                覆盖前自动快照 · 异常自动清理
-              </span>
-            </div>
-
-            <span className="font-mono text-[11px] px-2.5 py-1 rounded-lg nordic-subtle text-[var(--text-muted)]">
-              每日只读备份：{profile.sync.daily_readonly_backup ? "已开启" : "未开启"}
             </span>
+
+            {isRunning ? (
+              <button
+                onClick={onCancelSync}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium bg-rose-600 text-white hover:bg-rose-700 transition cursor-pointer shadow-sm"
+              >
+                <StopCircle className="w-4 h-4" />
+                {t("取消同步并善后", "Cancel & Cleanup")}
+              </button>
+            ) : (
+              <button
+                onClick={() => {
+                  if (!pg && !neo4j && !redis) {
+                    onToast(t("请至少选择一个数据库", "Select at least one database"), true);
+                    return;
+                  }
+                  if (direction === "backup_only") {
+                    onStartSync(profile.id, direction, pg, neo4j, redis);
+                  } else {
+                    setConfirmSync(true);
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 px-5 py-2 rounded-xl text-[12.5px] font-medium text-white transition cursor-pointer ${
+                  direction === "push"
+                    ? "bg-rose-600 hover:bg-rose-700 shadow-[0_4px_14px_rgba(225,29,72,0.28)]"
+                    : "bg-gradient-to-br from-[#4f6cf5] to-[#6366f1] hover:opacity-95 shadow-[0_4px_14px_rgba(99,102,241,0.28)]"
+                }`}
+              >
+                {direction === "pull"
+                  ? t("开始 Pull 拉取", "Start Pull")
+                  : direction === "push"
+                    ? t("开始 Push 推送", "Start Push")
+                    : t("立即只读备份", "Start Backup")}
+              </button>
+            )}
+          </div>
           </div>
         </SpotlightCard>
       )}
 
-      {progress && (
-        <SpotlightCard className="p-4 space-y-2.5">
-          <div className="flex items-center justify-between text-[12.5px]">
-            <div className="flex items-center gap-2">
-              <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--accent)]/15 text-[var(--accent)]">
-                {progress.stage}
-              </span>
-              <span className="font-semibold tabular-nums">
-                <NumberFlow value={Math.round(progress.percent * 100)} suffix="%" />
-              </span>
-              <span className="text-[var(--text-secondary)]">{progress.message}</span>
+      {progress && (progress.is_running || dismissedSyncAt !== progress.updated_at) && (() => {
+        const stageLower = progress.stage.toLowerCase();
+        const isDone = !progress.is_running && (stageLower === "completed" || stageLower === "done");
+        const isFail = !progress.is_running && (stageLower === "failed" || stageLower === "error" || stageLower === "cancelled");
+        const stageLabel = isDone
+          ? t("已完成", "Done")
+          : isFail
+            ? stageLower === "cancelled"
+              ? t("已取消", "Cancelled")
+              : t("失败", "Failed")
+            : t("同步中", "Syncing");
+        return (
+          <SpotlightCard className="p-4">
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between gap-2 text-[12.5px]">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[11px] font-medium shrink-0 ${
+                      isFail
+                        ? "bg-rose-500/15 text-rose-600"
+                        : isDone
+                          ? "bg-emerald-500/15 text-emerald-600"
+                          : "bg-[var(--accent)]/15 text-[var(--accent)]"
+                    }`}
+                  >
+                    {stageLabel}
+                  </span>
+                  <span className="font-semibold tabular-nums shrink-0">
+                    <NumberFlow value={Math.round(progress.percent * 100)} suffix="%" />
+                  </span>
+                  <span className="text-[var(--text-secondary)] truncate">
+                    {progress.message.replace("BackupOnly", t("只读备份", "Backup"))}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    {formatTime(progress.updated_at)}
+                  </span>
+                  {!progress.is_running && (
+                    <button
+                      type="button"
+                      onClick={() => setDismissedSyncAt(progress.updated_at)}
+                      className="p-0.5 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="h-1.5 w-full rounded-full bg-[var(--subtle)] overflow-hidden">
+                <motion.div
+                  className="h-full rounded-full bg-gradient-to-r from-[#4f6cf5] to-emerald-500"
+                  animate={{ width: `${Math.min(100, Math.max(0, progress.percent * 100))}%` }}
+                  transition={{ type: "spring", stiffness: 200, damping: 28 }}
+                />
+              </div>
             </div>
-            <span className="font-mono text-[11px] text-[var(--text-muted)]">
-              {formatTime(progress.updated_at)}
-            </span>
-          </div>
-          <div className="h-2 w-full rounded-full bg-[var(--subtle)] overflow-hidden">
-            <motion.div
-              className="h-full rounded-full bg-gradient-to-r from-[var(--accent)] to-emerald-500"
-              animate={{ width: `${Math.min(100, Math.max(0, progress.percent * 100))}%` }}
-              transition={{ type: "spring", stiffness: 200, damping: 28 }}
-            />
-          </div>
-        </SpotlightCard>
-      )}
+          </SpotlightCard>
+        );
+      })()}
 
       {/* Local Snapshots */}
       <div className="space-y-3">
@@ -549,7 +664,7 @@ export const SyncView: React.FC<SyncViewProps> = ({
             <h2 className="text-[14px] font-semibold">
               {t("本地自动快照与回滚", "Local Snapshots & Rollback")}
             </h2>
-            <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-[var(--subtle)] text-[var(--text-muted)]">
+            <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--subtle)] text-[var(--text-muted)]">
               {profileSnapshots.length}/{snapshotStats.max_retained} {t("份", "saved")} ·{" "}
               {formatBytes(profileSnapshotsBytes)}
             </span>
@@ -572,68 +687,88 @@ export const SyncView: React.FC<SyncViewProps> = ({
               )}
             </div>
           ) : (
-            profileSnapshots.map((snap) => (
-              <div
-                key={snap.id}
-                className="px-4 py-3 flex items-center justify-between gap-3 hover:bg-[var(--hover)]/60"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <Package className="w-4 h-4 text-[var(--accent)] shrink-0" />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5 flex-wrap">
-                      <span className="text-[13px] font-semibold truncate">
-                        {snap.label || snap.id}
-                      </span>
-                      {snap.source && (
-                        <span className="text-[10.5px] px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-600 font-medium">
-                          {snap.source}
-                        </span>
-                      )}
-                      {snap.databases.map((d) => (
-                        <span
-                          key={d}
-                          className="font-mono text-[10.5px] px-1.5 py-0.5 rounded bg-blue-500/12 text-blue-600"
-                        >
-                          {d}
-                        </span>
-                      ))}
+            profileSnapshots.map((snap) => {
+              const dt = new Date(snap.created_at);
+              const shortTime = dt.toLocaleString("zh-CN", {
+                month: "2-digit",
+                day: "2-digit",
+                hour: "2-digit",
+                minute: "2-digit",
+              });
+              const displayTitle =
+                snap.label ||
+                (snap.source
+                  ? `${snap.source} · ${dt.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}`
+                  : `${t("本地快照", "Local Snapshot")} · ${shortTime}`);
+              return (
+                <div
+                  key={snap.id}
+                  className="group px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-[var(--hover)]/60 transition"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                      <Package className="w-4 h-4" />
                     </div>
-                    <div className="text-[11px] text-[var(--text-muted)] mt-0.5 font-mono">
-                      {new Date(snap.created_at).toLocaleString("zh-CN")} ·{" "}
-                      {formatBytes(snap.size_bytes)}
-                      {snap.label ? ` · ${snap.id}` : ""}
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-[13.5px] font-semibold text-[var(--text-primary)] truncate">
+                          {displayTitle}
+                        </span>
+                        {snap.databases.map((d) => (
+                          <span
+                            key={d}
+                            className="font-mono text-[10.5px] px-1.5 py-0.5 rounded-md bg-blue-500/10 text-blue-600 dark:text-blue-400 uppercase"
+                          >
+                            {d === "postgres" ? "PG" : d}
+                          </span>
+                        ))}
+                      </div>
+                      <div
+                        title={snap.id}
+                        className="text-[11.5px] text-[var(--text-muted)] flex items-center gap-1.5"
+                      >
+                        <span className="tabular-nums">{shortTime}</span>
+                        <span>·</span>
+                        <span className="font-mono">{formatBytes(snap.size_bytes)}</span>
+                        {snap.label && snap.source && (
+                          <>
+                            <span>·</span>
+                            <span>{snap.source}</span>
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div className="flex items-center gap-1 shrink-0">
-                  <button
-                    onClick={() =>
-                      setRenameSnap({ id: snap.id, label: snap.label ?? "" })
-                    }
-                    title={t("重命名快照", "Rename snapshot")}
-                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
-                  >
-                    <Pencil className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    onClick={() => onDeleteSnapshot(snap.id)}
-                    title={t("删除本地快照", "Delete snapshot")}
-                    className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                  {profile && (
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {profile && (
+                      <button
+                        onClick={() => setRollbackId(snap.id)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[12px] font-medium bg-amber-500/10 text-amber-600 dark:text-amber-400 hover:bg-amber-500/18 border border-amber-500/20 transition cursor-pointer shrink-0"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {t("回滚", "Restore")}
+                      </button>
+                    )}
                     <button
-                      onClick={() => setRollbackId(snap.id)}
-                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[12px] text-amber-600 hover:bg-amber-500/10 transition cursor-pointer shrink-0"
+                      onClick={() =>
+                        setRenameSnap({ id: snap.id, label: snap.label ?? "" })
+                      }
+                      title={t("重命名快照", "Rename snapshot")}
+                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--hover)] transition cursor-pointer"
                     >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      {t("回滚至本地", "Restore Local")}
+                      <Pencil className="w-3.5 h-3.5" />
                     </button>
-                  )}
+                    <button
+                      onClick={() => onDeleteSnapshot(snap.id)}
+                      title={t("删除本地快照", "Delete snapshot")}
+                      className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-rose-600 hover:bg-rose-500/10 transition cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))
+              );
+            })
           )}
         </div>
       </div>

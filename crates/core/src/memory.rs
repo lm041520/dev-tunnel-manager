@@ -1,8 +1,9 @@
 //! Local-first Markdown long-term memory store for the built-in Ops Agent.
 //!
 //! Layout under `<data_dir>/memory/`:
-//! - `MEMORY.md`: global user preferences & cross-server conventions (capped at 1.5 KB in prompt)
-//! - `servers/<profile_id>.md`: per-server topology facts & troubleshooting lessons (capped at 1.5 KB)
+//! - `MEMORY.md`: global user preferences & cross-server conventions (capped at 24 KB in prompt)
+//! - `servers/<profile_id>.md`: per-server topology facts & troubleshooting lessons (capped at 24 KB)
+//! - `projects/<project_id>.md`: per-project architecture, data model, query playbooks & lessons (capped at 24 KB)
 //!
 //! Every write is scrubbed via `redact_secrets` + `redact_url_password` so credentials never touch disk.
 
@@ -14,7 +15,7 @@ use chrono::Utc;
 use crate::env::redact_url_password;
 use crate::secrets::redact_secrets;
 
-const MAX_PROMPT_SECTION_BYTES: usize = 1536;
+const MAX_PROMPT_SECTION_BYTES: usize = 24576;
 
 pub const DEFAULT_MEMORY_TEMPLATE: &str = "\
 ## 用户偏好
@@ -24,6 +25,16 @@ pub const DEFAULT_MEMORY_TEMPLATE: &str = "\
 ## 排障经验
 ";
 
+pub const DEFAULT_PROJECT_MEMORY_TEMPLATE: &str = "\
+## 项目概览与服务架构
+
+## 数据模型与字段约定
+
+## 高频查询与核对套路
+
+## 排障经验与已知现象
+";
+
 pub struct MemoryStore {
     memory_dir: PathBuf,
 }
@@ -31,10 +42,11 @@ pub struct MemoryStore {
 impl MemoryStore {
     pub fn new(memory_dir: PathBuf) -> Self {
         let _ = std::fs::create_dir_all(memory_dir.join("servers"));
+        let _ = std::fs::create_dir_all(memory_dir.join("projects"));
         Self { memory_dir }
     }
 
-    /// Resolves `"global"` or `"server:<profile_id>"` to a safe canonical file path under `memory_dir`.
+    /// Resolves `"global"`, `"server:<profile_id>"`, or `"project:<project_id>"` to a safe path under `memory_dir`.
     pub fn resolve_scope_path(&self, scope: &str) -> Result<PathBuf> {
         let trimmed = scope.trim();
         if trimmed.is_empty() || trimmed == "global" {
@@ -52,13 +64,56 @@ impl MemoryStore {
             }
             return Ok(self.memory_dir.join("servers").join(format!("{clean}.md")));
         }
-        bail!("不支持的记忆作用域: '{trimmed}'（仅支持 global 或 server:<profile_id>）");
+        if let Some(proj) = trimmed.strip_prefix("project:") {
+            let clean = proj.trim();
+            if clean.is_empty()
+                || clean.contains("..")
+                || clean.contains('/')
+                || clean.contains('\\')
+                || !clean
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.'))
+            {
+                bail!("非法的项目记忆标识: '{clean}'（仅支持中英文、数字、-、_、.）");
+            }
+            return Ok(self.memory_dir.join("projects").join(format!("{clean}.md")));
+        }
+        bail!("不支持的记忆作用域: '{trimmed}'（仅支持 global / server:<id> / project:<id>）");
+    }
+
+    pub fn list_projects(&self) -> Vec<String> {
+        let mut items = Vec::new();
+        if let Ok(entries) = std::fs::read_dir(self.memory_dir.join("projects")) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.extension().and_then(|s| s.to_str()) == Some("md") {
+                    if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                        items.push(stem.to_string());
+                    }
+                }
+            }
+        }
+        items.sort();
+        items
+    }
+
+    pub fn delete_project(&self, project_id: &str) -> Result<()> {
+        let path = self.resolve_scope_path(&format!("project:{project_id}"))?;
+        if path.exists() {
+            std::fs::remove_file(&path)?;
+        }
+        Ok(())
     }
 
     pub fn read_scope(&self, scope: &str) -> Result<(PathBuf, String)> {
         let path = self.resolve_scope_path(scope)?;
         if !path.exists() {
-            return Ok((path, DEFAULT_MEMORY_TEMPLATE.to_string()));
+            let tpl = if scope.trim().starts_with("project:") {
+                DEFAULT_PROJECT_MEMORY_TEMPLATE
+            } else {
+                DEFAULT_MEMORY_TEMPLATE
+            };
+            return Ok((path, tpl.to_string()));
         }
         let content = std::fs::read_to_string(&path)?;
         Ok((path, content))
@@ -103,8 +158,14 @@ impl MemoryStore {
         let formatted_bullet = format!("- [{today}] {clean_entry}");
 
         let (path, mut content) = self.read_scope(scope)?;
+        let is_project = scope.trim().starts_with("project:");
         if content.trim().is_empty() {
-            content = DEFAULT_MEMORY_TEMPLATE.to_string();
+            content = if is_project {
+                DEFAULT_PROJECT_MEMORY_TEMPLATE
+            } else {
+                DEFAULT_MEMORY_TEMPLATE
+            }
+            .to_string();
         }
 
         // 1. Temporal overwrite path: replace an outdated line containing `replace_old`.
@@ -131,7 +192,7 @@ impl MemoryStore {
             return Ok(format!("记忆中已存在相同条目，无需重复写入: {clean_entry}"));
         }
 
-        let heading = normalize_section_heading(section);
+        let heading = normalize_section_heading(section, is_project);
         let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
         if let Some(pos) = lines.iter().position(|l| l.trim() == heading) {
             // Insert right after the last bullet under this section
@@ -181,6 +242,20 @@ impl MemoryStore {
             }
         }
 
+        if let Ok(entries) = std::fs::read_dir(self.memory_dir.join("projects")) {
+            for e in entries.flatten() {
+                let p = e.path();
+                if p.extension().and_then(|s| s.to_str()) == Some("md") {
+                    let label = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .map(|s| format!("project:{s}"))
+                        .unwrap_or_else(|| "project".to_string());
+                    collect_matches(&label, &p, &q, &mut hits);
+                }
+            }
+        }
+
         if hits.is_empty() {
             format!("未在本地记忆中找到与 '{query}' 相关的记录")
         } else {
@@ -188,8 +263,12 @@ impl MemoryStore {
         }
     }
 
-    /// Builds a token-budgeted `<long_term_memory>` block (max ~3 KB) for System Prompt injection.
-    pub fn build_prompt_context(&self, active_profile_id: Option<&str>) -> String {
+    /// Builds a token-budgeted `<long_term_memory>` block for System Prompt injection.
+    pub fn build_prompt_context(
+        &self,
+        active_profile_id: Option<&str>,
+        active_project: Option<&str>,
+    ) -> String {
         let mut sections = Vec::new();
 
         if let Ok((_, global_raw)) = self.read_scope("global") {
@@ -208,6 +287,18 @@ impl MemoryStore {
                 if !trimmed.is_empty() {
                     sections.push(format!(
                         "[Server Memory: {pid}]\n{}",
+                        truncate_utf8(&trimmed, MAX_PROMPT_SECTION_BYTES)
+                    ));
+                }
+            }
+        }
+
+        if let Some(proj) = active_project.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Ok((_, proj_raw)) = self.read_scope(&format!("project:{proj}")) {
+                let trimmed = strip_empty_template(&proj_raw);
+                if !trimmed.is_empty() {
+                    sections.push(format!(
+                        "[Project Experience: {proj}]\n{}",
                         truncate_utf8(&trimmed, MAX_PROMPT_SECTION_BYTES)
                     ));
                 }
@@ -233,9 +324,21 @@ impl MemoryStore {
     }
 }
 
-fn normalize_section_heading(section: &str) -> &'static str {
+fn normalize_section_heading(section: &str, is_project: bool) -> &'static str {
     let s = section.trim().to_lowercase();
-    if s.contains("pref") || s.contains("偏好") || s.contains("习惯") {
+    if is_project {
+        if s.contains("overview") || s.contains("arch") || s.contains("概览") || s.contains("架构") {
+            "## 项目概览与服务架构"
+        } else if s.contains("schema") || s.contains("model") || s.contains("数据") || s.contains("字段") || s.contains("表") {
+            "## 数据模型与字段约定"
+        } else if s.contains("query") || s.contains("sql") || s.contains("cypher") || s.contains("查询") || s.contains("核对") || s.contains("套路") {
+            "## 高频查询与核对套路"
+        } else if s.contains("incident") || s.contains("trouble") || s.contains("排障") || s.contains("经验") || s.contains("现象") {
+            "## 排障经验与已知现象"
+        } else {
+            "## 高频查询与核对套路"
+        }
+    } else if s.contains("pref") || s.contains("偏好") || s.contains("习惯") {
         "## 用户偏好"
     } else if s.contains("incident") || s.contains("排障") || s.contains("经验") || s.contains("trouble") {
         "## 排障经验"
@@ -363,5 +466,31 @@ mod tests {
         let store = MemoryStore::new(dir);
         assert!(store.resolve_scope_path("server:../../etc/passwd").is_err());
         assert!(store.resolve_scope_path("server:../secret").is_err());
+        assert!(store.resolve_scope_path("project:../secret").is_err());
+    }
+
+    #[test]
+    fn memory_project_scope_roundtrip_and_prompt_injection() {
+        let dir = std::env::temp_dir().join("dtm_test_memory_project");
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = MemoryStore::new(dir.clone());
+
+        store
+            .upsert_entry(
+                "project:demo-app",
+                "queries",
+                "核对图谱边重复时需把谓词 type(r) 纳入分组键",
+                None,
+                &[],
+            )
+            .unwrap();
+        assert_eq!(store.list_projects(), vec!["demo-app".to_string()]);
+        let ctx = store.build_prompt_context(None, Some("demo-app"));
+        assert!(ctx.contains("[Project Experience: demo-app]"));
+        assert!(ctx.contains("谓词 type(r)"));
+
+        store.delete_project("demo-app").unwrap();
+        assert!(store.list_projects().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

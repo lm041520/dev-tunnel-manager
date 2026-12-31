@@ -56,7 +56,7 @@ import {
 import { I18nProvider } from "./lib/i18n";
 import { Modal } from "./components/Modal";
 import { LogDrawer } from "./components/LogDrawer";
-import { MemoryDrawer } from "./components/MemoryDrawer";
+import { MemoryDrawer, type MemoryDrawerTab } from "./components/MemoryDrawer";
 import { TerminalDrawer } from "./components/TerminalDrawer";
 import { OverviewView } from "./views/OverviewView";
 import { DockerView } from "./views/DockerView";
@@ -150,6 +150,7 @@ export const App: React.FC = () => {
   const [deleteProfileConfirm, setDeleteProfileConfirm] = useState(false);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryInitialTab, setMemoryInitialTab] = useState<MemoryDrawerTab>("global");
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState("");
   const [localServiceLogs, setLocalServiceLogs] = useState<Record<string, string[]>>({});
@@ -309,6 +310,12 @@ export const App: React.FC = () => {
           case "agent_busy_changed":
             setSnapshot((prev) => ({ ...prev, agent_busy: ev.busy }));
             if (!ev.busy) fetchSnapshot();
+            break;
+          case "agent_usage_updated":
+            setSnapshot((prev) => ({ ...prev, agent_usage: ev }));
+            break;
+          case "local_host_metrics_updated":
+            setSnapshot((prev) => ({ ...prev, local_host_metrics: ev }));
             break;
           case "alert":
             showToast(`${ev.title} · ${ev.body}`, true);
@@ -733,43 +740,95 @@ export const App: React.FC = () => {
           </div>
 
           <div className="space-y-2.5">
-            {/* Compact Cloud RAM Widget */}
-            <div className="liquid-glass rounded-2xl p-3.5 space-y-2">
-              <div className="flex items-center justify-between text-[11.5px]">
-                <span className="text-[var(--text-secondary)] font-medium">
-                  {t("云端底座内存", "Cloud RAM")}
-                </span>
-                <span
-                  className={`font-mono font-semibold tabular-nums ${
-                    memPct >= 85
-                      ? "text-rose-600"
-                      : memPct >= 70
-                        ? "text-amber-600"
-                        : "text-emerald-600"
-                  }`}
-                >
-                  {memPct.toFixed(1)}%
-                </span>
-              </div>
-              <div className="h-1.5 rounded-full bg-[var(--subtle)] overflow-hidden">
-                <div
-                  className={`h-full rounded-full transition-all duration-300 ${
-                    memPct >= 85
-                      ? "bg-rose-500"
-                      : memPct >= 70
-                        ? "bg-amber-500"
-                        : "bg-emerald-500"
-                  }`}
-                  style={{ width: `${Math.min(100, memPct)}%` }}
-                />
-              </div>
-              <div className="flex items-center justify-between font-mono text-[10.5px] text-[var(--text-muted)]">
-                <span>{activeMetrics ? `${activeMetrics.mem_used_mb} MB` : "--"}</span>
-                <span>
-                  {activeMetrics
-                    ? `${(activeMetrics.mem_total_mb / 1024).toFixed(1)} GB`
-                    : "--"}
-                </span>
+            {/* Compact Unified Local + Cloud Load Widget */}
+            <div className="liquid-glass rounded-2xl p-3 space-y-2.5">
+              {snapshot.local_host_metrics && (() => {
+                const lm = snapshot.local_host_metrics;
+                const lCpu = lm.cpu_percent;
+                const lMem = lm.mem_percent;
+                return (
+                  <div
+                    title={t(
+                      `本机内存 ${(lm.mem_used_mb / 1024).toFixed(1)} / ${(lm.mem_total_mb / 1024).toFixed(0)} GB · CPU ${lCpu.toFixed(0)}%`,
+                      `Local RAM ${(lm.mem_used_mb / 1024).toFixed(1)} / ${(lm.mem_total_mb / 1024).toFixed(0)} GB · CPU ${lCpu.toFixed(0)}%`
+                    )}
+                    className="space-y-1"
+                  >
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[var(--text-secondary)] font-medium">
+                        {t("本机", "Local")}
+                      </span>
+                      <span className="font-mono tabular-nums text-[10.5px]">
+                        <span className="text-[var(--text-muted)]">CPU {lCpu.toFixed(0)}%</span>
+                        <span className="text-[var(--text-muted)] mx-1">·</span>
+                        <span
+                          className={`font-semibold ${
+                            lMem >= 85
+                              ? "text-rose-600"
+                              : lMem >= 70
+                                ? "text-amber-600"
+                                : "text-emerald-600"
+                          }`}
+                        >
+                          {lMem.toFixed(0)}%
+                        </span>
+                      </span>
+                    </div>
+                    <div className="h-1 rounded-full bg-[var(--subtle)] overflow-hidden">
+                      <div
+                        className={`h-full rounded-full transition-all duration-300 ${
+                          lMem >= 85
+                            ? "bg-rose-500"
+                            : lMem >= 70
+                              ? "bg-amber-500"
+                              : "bg-indigo-500"
+                        }`}
+                        style={{ width: `${Math.min(100, lMem)}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })()}
+
+              <div
+                title={
+                  activeMetrics
+                    ? t(
+                        `云端内存 ${activeMetrics.mem_used_mb} MB / ${(activeMetrics.mem_total_mb / 1024).toFixed(1)} GB`,
+                        `Cloud RAM ${activeMetrics.mem_used_mb} MB / ${(activeMetrics.mem_total_mb / 1024).toFixed(1)} GB`
+                      )
+                    : t("云端内存暂未采集", "Cloud RAM unavailable")
+                }
+                className="space-y-1"
+              >
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-[var(--text-secondary)] font-medium">
+                    {t("云端", "Cloud")}
+                  </span>
+                  <span
+                    className={`font-mono font-semibold tabular-nums text-[10.5px] ${
+                      memPct >= 85
+                        ? "text-rose-600"
+                        : memPct >= 70
+                          ? "text-amber-600"
+                          : "text-emerald-600"
+                    }`}
+                  >
+                    {memPct.toFixed(0)}%
+                  </span>
+                </div>
+                <div className="h-1 rounded-full bg-[var(--subtle)] overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      memPct >= 85
+                        ? "bg-rose-500"
+                        : memPct >= 70
+                          ? "bg-amber-500"
+                          : "bg-emerald-500"
+                    }`}
+                    style={{ width: `${Math.min(100, memPct)}%` }}
+                  />
+                </div>
               </div>
             </div>
 
@@ -1286,6 +1345,7 @@ export const App: React.FC = () => {
               activeSessionId={snapshot.active_agent_session_id}
               messages={snapshot.agent_messages}
               busy={snapshot.agent_busy}
+              usage={snapshot.agent_usage}
               activeProfileId={activeProfile?.id}
               containers={activeContainers}
               containerGroupOverrides={
@@ -1314,6 +1374,7 @@ export const App: React.FC = () => {
                   images: images ?? [],
                 })
               }
+              onCancel={() => callAction({ type: "agent_cancel" })}
               onNewSession={async (pid) => {
                 await callAction({ type: "agent_new_session", profile_id: pid ?? null });
                 fetchSnapshot();
@@ -1326,7 +1387,10 @@ export const App: React.FC = () => {
                 await callAction({ type: "agent_delete_session", session_id: sessionId });
                 fetchSnapshot();
               }}
-              onOpenMemory={() => setMemoryOpen(true)}
+              onOpenMemory={(tab) => {
+                setMemoryInitialTab(tab ?? "global");
+                setMemoryOpen(true);
+              }}
               onOpenInDbConsole={(dbKind, query) => {
                 setPendingDbDraft({ dbKind, query });
                 setActiveTab("data");
@@ -1474,8 +1538,11 @@ export const App: React.FC = () => {
       {/* Agent Local Markdown Memory Drawer */}
       <MemoryDrawer
         open={memoryOpen}
+        initialTab={memoryInitialTab}
         activeProfileId={activeProfile?.id}
         activeProfileName={activeProfile?.name}
+        activeProject={snapshot.config.agent.active_project}
+        onActiveProjectChanged={fetchSnapshot}
         onClose={() => setMemoryOpen(false)}
         onToast={showToast}
       />

@@ -429,12 +429,12 @@ export const AgentToolCard: React.FC<{ msg: AgentChatMessage }> = ({ msg }) => {
             {dbTable && !showRawJson ? (
               <div className="space-y-1.5">
                 {dbTable.columns.length > 0 && dbTable.rows.length > 0 ? (
-                  <div className="max-h-[240px] overflow-auto rounded-lg border border-[var(--border)] bg-[var(--bg)]/60">
+                  <div className="max-h-[240px] overflow-auto rounded-lg border border-[var(--border)] bg-white dark:bg-[#111520]">
                     <table className="w-full text-left border-collapse font-mono text-[11px]">
-                      <thead className="sticky top-0 bg-[var(--subtle)] text-[var(--text-secondary)] border-b border-[var(--border)]">
+                      <thead className="sticky top-0 z-10 bg-[#f1f5f9] dark:bg-[#1b202d] text-[var(--text-secondary)] shadow-[inset_0_-1px_0_var(--border-strong)]">
                         <tr>
                           {dbTable.columns.map((col, idx) => (
-                            <th key={idx} className="px-2.5 py-1.5 font-semibold whitespace-nowrap">
+                            <th key={idx} className="px-2.5 py-1.5 font-semibold whitespace-nowrap bg-[#f1f5f9] dark:bg-[#1b202d]">
                               {col}
                             </th>
                           ))}

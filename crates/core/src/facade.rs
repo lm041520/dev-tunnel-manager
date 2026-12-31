@@ -8,7 +8,7 @@ use chrono::{DateTime, Utc};
 use dtm_common::config::{AppConfig, DbKind, ServiceKind};
 use dtm_common::ipc::{IpcEvent, IpcRequest, IpcResponse};
 use dtm_common::models::{
-    DiagnosticLevel, DiagnosticLogEntry, FullSnapshot, PendingPrompt, PromptKind,
+    DiagnosticLevel, DiagnosticLogEntry, FullSnapshot, LocalHostMetrics, PendingPrompt, PromptKind,
 };
 use dtm_common::paths::AppPaths;
 use dtm_common::IPC_PROTOCOL_VERSION;
@@ -58,6 +58,7 @@ pub struct CoreFacade {
     memory: Arc<MemoryStore>,
     secrets: Arc<SecretStore>,
     monitor_view_active: AtomicBool,
+    local_host_metrics: RwLock<Option<LocalHostMetrics>>,
     pending_prompts: Arc<RwLock<HashMap<String, PendingPromptEntry>>>,
     recent_logs: RwLock<VecDeque<DiagnosticLogEntry>>,
     events_tx: broadcast::Sender<IpcEvent>,
@@ -158,6 +159,7 @@ impl CoreFacade {
             memory,
             secrets: Arc::new(SecretStore::new()),
             monitor_view_active: AtomicBool::new(false),
+            local_host_metrics: RwLock::new(sample_local_host_metrics(&mut None)),
             pending_prompts,
             recent_logs: RwLock::new(VecDeque::with_capacity(MAX_DIAGNOSTIC_LOGS)),
             events_tx,
@@ -254,6 +256,27 @@ impl CoreFacade {
         self: &Arc<Self>,
         shutdown: tokio_util::sync::CancellationToken,
     ) -> tokio::task::JoinHandle<()> {
+        // Lightweight native local-host CPU & RAM sampler (3s interval, zero subprocesses).
+        {
+            let local_facade = self.clone();
+            let local_shutdown = shutdown.clone();
+            tokio::spawn(async move {
+                let mut prev_cpu: Option<(u64, u64)> = None;
+                let _ = sample_local_host_metrics(&mut prev_cpu);
+                loop {
+                    tokio::select! {
+                        _ = local_shutdown.cancelled() => break,
+                        _ = tokio::time::sleep(Duration::from_secs(3)) => {
+                            if let Some(m) = sample_local_host_metrics(&mut prev_cpu) {
+                                *local_facade.local_host_metrics.write().await = Some(m.clone());
+                                local_facade.emit_event(IpcEvent::LocalHostMetricsUpdated(m));
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
         let facade = self.clone();
         tokio::spawn(async move {
             loop {
@@ -421,6 +444,8 @@ impl CoreFacade {
             active_agent_session_id: self.agent.active_session_id().await,
             agent_messages: self.agent.history().await,
             agent_busy: self.agent.is_busy(),
+            agent_usage: self.agent.session_usage().await,
+            local_host_metrics: self.local_host_metrics.read().await.clone(),
             query_history: self.store.list_query_history(80).unwrap_or_default(),
             custom_container_groups: self.store.list_container_groups().unwrap_or_default(),
             container_group_overrides: self
@@ -1807,6 +1832,10 @@ impl CoreFacade {
                     },
                 }
             }
+            IpcRequest::AgentCancel => {
+                self.agent.cancel(self).await;
+                IpcResponse::Ok
+            }
             IpcRequest::AgentClearHistory => {
                 self.agent.clear_history().await;
                 IpcResponse::Ok
@@ -1865,6 +1894,44 @@ impl CoreFacade {
                         message: format!("{err:#}"),
                     },
                 }
+            }
+            IpcRequest::ListMemoryProjects => IpcResponse::MemoryProjects {
+                items: self.memory.list_projects(),
+            },
+            IpcRequest::DeleteMemoryProject { project_id } => {
+                match self.memory.delete_project(&project_id) {
+                    Ok(()) => {
+                        let mut cfg = self.config.write().await;
+                        if cfg.agent.active_project.as_deref() == Some(project_id.as_str()) {
+                            cfg.agent.active_project = None;
+                            let _ = self.save_config(&cfg).await;
+                        }
+                        IpcResponse::Ok
+                    }
+                    Err(err) => IpcResponse::Error {
+                        message: format!("{err:#}"),
+                    },
+                }
+            }
+            IpcRequest::SetActiveMemoryProject { project_id } => {
+                let normalized = project_id
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if let Some(ref pid) = normalized {
+                    if let Err(err) = self.memory.resolve_scope_path(&format!("project:{pid}")) {
+                        return IpcResponse::Error {
+                            message: format!("{err:#}"),
+                        };
+                    }
+                }
+                let mut cfg = self.config.write().await;
+                cfg.agent.active_project = normalized;
+                if let Err(err) = self.save_config(&cfg).await {
+                    return IpcResponse::Error {
+                        message: format!("保存活跃项目记忆失败: {err}"),
+                    };
+                }
+                IpcResponse::Ok
             }
             IpcRequest::ClearQueryHistory => {
                 let _ = self.store.clear_query_history();
@@ -2360,5 +2427,90 @@ fn sync_os_auto_launch(enable: bool) -> Result<()> {
     {
         let _ = enable;
         Ok(())
+    }
+}
+
+/// Samples local workstation CPU & RAM usage via zero-overhead native OS APIs (no subprocesses).
+fn sample_local_host_metrics(prev_cpu: &mut Option<(u64, u64)>) -> Option<LocalHostMetrics> {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            dw_length: u32,
+            dw_memory_load: u32,
+            ull_total_phys: u64,
+            ull_avail_phys: u64,
+            ull_total_page_file: u64,
+            ull_avail_page_file: u64,
+            ull_total_virtual: u64,
+            ull_avail_virtual: u64,
+            ull_avail_extended_virtual: u64,
+        }
+
+        #[repr(C)]
+        #[derive(Clone, Copy)]
+        struct FileTime {
+            low: u32,
+            high: u32,
+        }
+
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+            fn GetSystemTimes(
+                idle_time: *mut FileTime,
+                kernel_time: *mut FileTime,
+                user_time: *mut FileTime,
+            ) -> i32;
+        }
+
+        let mut mem = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        let ok_mem = unsafe { GlobalMemoryStatusEx(&mut mem) != 0 };
+        if !ok_mem || mem.ull_total_phys == 0 {
+            return None;
+        }
+        let total_mb = mem.ull_total_phys / (1024 * 1024);
+        let used_mb = mem.ull_total_phys.saturating_sub(mem.ull_avail_phys) / (1024 * 1024);
+        let mem_pct = (used_mb as f32 / total_mb.max(1) as f32) * 100.0;
+
+        let mut idle_ft = FileTime { low: 0, high: 0 };
+        let mut kernel_ft = FileTime { low: 0, high: 0 };
+        let mut user_ft = FileTime { low: 0, high: 0 };
+        let mut cpu_pct = 0.0f32;
+        if unsafe { GetSystemTimes(&mut idle_ft, &mut kernel_ft, &mut user_ft) != 0 } {
+            let to_u64 = |f: FileTime| ((f.high as u64) << 32) | (f.low as u64);
+            let idle = to_u64(idle_ft);
+            let total = to_u64(kernel_ft).saturating_add(to_u64(user_ft));
+            if let Some((prev_idle, prev_total)) = *prev_cpu {
+                let d_idle = idle.saturating_sub(prev_idle);
+                let d_total = total.saturating_sub(prev_total);
+                if d_total > 0 {
+                    cpu_pct = ((d_total.saturating_sub(d_idle)) as f32 / d_total as f32) * 100.0;
+                }
+            }
+            *prev_cpu = Some((idle, total));
+        }
+
+        Some(LocalHostMetrics {
+            cpu_percent: cpu_pct.clamp(0.0, 100.0),
+            mem_used_mb: used_mb,
+            mem_total_mb: total_mb,
+            mem_percent: mem_pct.clamp(0.0, 100.0),
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = prev_cpu;
+        None
     }
 }

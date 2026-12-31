@@ -81,6 +81,9 @@ pub struct AgentConfig {
     pub api_key_secret_ref: Option<String>,
     #[serde(default = "default_agent_max_steps")]
     pub max_tool_steps: usize,
+    /// Optional active project memory slug (`memory/projects/<active_project>.md`).
+    #[serde(default)]
+    pub active_project: Option<String>,
 }
 
 fn default_agent_base_url() -> String {
@@ -90,7 +93,7 @@ fn default_agent_model() -> String {
     "gpt-4o-mini".to_string()
 }
 fn default_agent_max_steps() -> usize {
-    20
+    30
 }
 
 impl Default for AgentConfig {
@@ -100,6 +103,7 @@ impl Default for AgentConfig {
             model: default_agent_model(),
             api_key_secret_ref: None,
             max_tool_steps: default_agent_max_steps(),
+            active_project: None,
         }
     }
 }

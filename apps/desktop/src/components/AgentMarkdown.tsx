@@ -8,7 +8,6 @@ import {
   Maximize2,
   Network,
   Play,
-  Table2,
   X,
 } from "lucide-react";
 import type { DbKind } from "../types";
@@ -260,29 +259,24 @@ const EnhancedTable: React.FC<{ children?: React.ReactNode }> = ({ children }) =
   };
 
   return (
-    <div className="my-2.5 rounded-xl border border-[var(--border-strong)] bg-[var(--card-solid)] overflow-hidden">
-      <div className="flex items-center justify-between px-3 py-1 bg-[var(--subtle)] border-b border-[var(--border)] text-[11px] text-[var(--text-muted)]">
-        <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
-          <Table2 className="w-3.5 h-3.5 text-[var(--accent)]" />
-          {t("数据表格", "Data Table")}
-        </span>
-        <button
-          type="button"
-          onClick={handleCopyCsv}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md hover:bg-[var(--hover)] text-[var(--text-secondary)] transition cursor-pointer"
-        >
-          {copied ? (
-            <Check className="w-3 h-3 text-emerald-500" />
-          ) : (
-            <Copy className="w-3 h-3" />
-          )}
-          {copied ? t("已复制 CSV", "Copied CSV") : t("复制 CSV", "Copy CSV")}
-        </button>
-      </div>
-      <div className="overflow-x-auto max-h-[360px]">
+    <div className="group relative my-3 rounded-xl border border-[var(--border)] bg-white/80 dark:bg-[#121621]/90 overflow-hidden">
+      <button
+        type="button"
+        onClick={handleCopyCsv}
+        title={t("复制为 CSV", "Copy as CSV")}
+        className="absolute top-1.5 right-1.5 z-20 inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white/95 dark:bg-[#1d2230]/95 border border-[var(--border-strong)] shadow-sm text-[11px] text-[var(--text-secondary)] hover:text-[var(--accent)] opacity-0 group-hover:opacity-100 focus:opacity-100 transition cursor-pointer"
+      >
+        {copied ? (
+          <Check className="w-3 h-3 text-emerald-500" />
+        ) : (
+          <Copy className="w-3 h-3" />
+        )}
+        <span>{copied ? t("已复制", "Copied") : "CSV"}</span>
+      </button>
+      <div className="overflow-x-auto max-h-[380px]">
         <table
           ref={tableRef}
-          className="w-full border-collapse text-[12px] !my-0 [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10 [&_th]:bg-[var(--subtle)] [&_th]:font-semibold [&_th]:text-[var(--text-secondary)] [&_th]:px-3 [&_th]:py-1.5 [&_th]:border-0 [&_th]:border-b [&_th]:border-[var(--border-strong)] [&_th]:whitespace-nowrap [&_td]:px-3 [&_td]:py-1.5 [&_td]:border-0 [&_td]:border-b [&_td]:border-[var(--border)] [&_tbody_tr:nth-child(even)]:bg-[var(--subtle)]/40 [&_tbody_tr:hover]:bg-[var(--hover)]/70"
+          className="w-full border-collapse text-[12.5px] !my-0 [&_thead]:sticky [&_thead]:top-0 [&_thead]:z-10 [&_th]:bg-[#f4f6fa] dark:[&_th]:bg-[#1a1f2c] [&_th]:font-semibold [&_th]:text-[var(--text-secondary)] [&_th]:text-[11.5px] [&_th]:px-3.5 [&_th]:py-2 [&_th]:border-0 [&_th]:border-b [&_th]:border-[var(--border-strong)] [&_th]:whitespace-nowrap [&_td]:px-3.5 [&_td]:py-2 [&_td]:border-0 [&_td]:border-b [&_td]:border-[var(--border)]/70 [&_tbody_tr:last-child_td]:border-b-0 [&_tbody_tr:hover]:bg-black/[0.02] dark:[&_tbody_tr:hover]:bg-white/[0.03]"
         >
           {children}
         </table>

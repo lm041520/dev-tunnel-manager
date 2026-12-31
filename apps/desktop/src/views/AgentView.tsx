@@ -21,11 +21,13 @@ import {
   FolderGit2,
   Quote,
   ArrowDown,
+  Square,
 } from "lucide-react";
 import type {
   AgentChatMessage,
   AgentConfig,
   AgentSessionSummary,
+  AgentTokenUsage,
   ContainerInfo,
   DbKind,
   LocalServiceConfig,
@@ -51,6 +53,7 @@ interface AgentViewProps {
   activeSessionId?: string | null;
   messages: AgentChatMessage[];
   busy: boolean;
+  usage?: AgentTokenUsage;
   activeProfileId?: string;
   containers: ContainerInfo[];
   containerGroupOverrides?: Record<string, string>;
@@ -61,10 +64,11 @@ interface AgentViewProps {
   onRemoveQuote: (id: string) => void;
   onClearQuotes: () => void;
   onSend: (profileId: string | undefined, message: string, images?: string[]) => void;
+  onCancel: () => void;
   onNewSession: (profileId: string | undefined) => void;
   onSelectSession: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => void;
-  onOpenMemory: () => void;
+  onOpenMemory: (tab?: "global" | "server" | "project") => void;
   onOpenInDbConsole?: (dbKind: DbKind, query: string) => void;
   onClear: () => void;
   onSaveConfig: (config: AgentConfig, apiKey?: string) => void;
@@ -128,6 +132,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
   activeSessionId,
   messages,
   busy,
+  usage,
   activeProfileId,
   containers,
   containerGroupOverrides = {},
@@ -138,6 +143,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
   onRemoveQuote,
   onClearQuotes,
   onSend,
+  onCancel,
   onNewSession,
   onSelectSession,
   onDeleteSession,
@@ -374,17 +380,12 @@ export const AgentView: React.FC<AgentViewProps> = ({
 
   return (
     <div className="flex flex-col h-full gap-3.5">
-      {/* Minimal Header with SQLite Session Switcher */}
+      {/* Minimal Header with Status, Project Badge, Token Usage & Session Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3 shrink-0">
-        <div className="flex items-center gap-2">
-          <h1 className="text-[19px] font-semibold tracking-tight">
-            {t("运维 Agent", "Ops Agent")}
-          </h1>
-          <span className="font-mono text-[11px] px-2 py-0.5 rounded-md bg-[var(--subtle)] text-[var(--text-secondary)]">
-            {agentConfig.model}
-          </span>
+        <div className="flex items-center gap-2 flex-wrap">
           <span
-            className={`text-[11px] px-2 py-0.5 rounded-full font-medium ${
+            title={`${t("当前模型", "Model")}: ${agentConfig.model}`}
+            className={`text-[11px] px-2.5 py-0.5 rounded-full font-medium ${
               isReady
                 ? "bg-emerald-500/12 text-emerald-600"
                 : "bg-amber-500/12 text-amber-600"
@@ -392,6 +393,42 @@ export const AgentView: React.FC<AgentViewProps> = ({
           >
             ● {isReady ? t("已就绪", "Ready") : t("待配置", "Setup Required")}
           </span>
+          {agentConfig.active_project && (
+            <button
+              type="button"
+              onClick={() => onOpenMemory("project")}
+              title={t("点击切换或编辑当前活跃项目经验记忆", "Switch or edit active project memory")}
+              className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--accent)]/12 text-[var(--accent)] hover:bg-[var(--accent)]/20 font-medium transition cursor-pointer"
+            >
+              <FolderGit2 className="w-3 h-3" />
+              <span>{agentConfig.active_project}</span>
+            </button>
+          )}
+          {usage && usage.total_tokens > 0 && (() => {
+            const fmtTok = (n: number) =>
+              n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
+            const hitPct =
+              usage.prompt_tokens > 0
+                ? Math.round((usage.cached_tokens / usage.prompt_tokens) * 100)
+                : 0;
+            return (
+              <span
+                title={t(
+                  `本会话累计 (${usage.requests} 次请求)\n输入: ${usage.prompt_tokens.toLocaleString()} | 缓存命中: ${usage.cached_tokens.toLocaleString()} (${hitPct}%) | 输出: ${usage.completion_tokens.toLocaleString()}`,
+                  `Session total (${usage.requests} calls)\nPrompt: ${usage.prompt_tokens.toLocaleString()} | Cached: ${usage.cached_tokens.toLocaleString()} (${hitPct}%) | Completion: ${usage.completion_tokens.toLocaleString()}`
+                )}
+                className="inline-flex items-center gap-1 font-mono text-[11px] px-2.5 py-0.5 rounded-full bg-[var(--subtle)] text-[var(--text-secondary)] border border-[var(--border)]"
+              >
+                <Zap className="w-3 h-3 text-amber-500" />
+                <span>{fmtTok(usage.total_tokens)} tok</span>
+                {usage.cached_tokens > 0 && (
+                  <span className="text-emerald-600 dark:text-emerald-400">
+                    · {t("命中", "hit")} {hitPct}%
+                  </span>
+                )}
+              </span>
+            );
+          })()}
         </div>
 
         <div className="flex items-center gap-1.5 relative">
@@ -589,12 +626,12 @@ export const AgentView: React.FC<AgentViewProps> = ({
               return (
                 <motion.div
                   key={msg.id}
-                  initial={{ opacity: 0, y: 8 }}
+                  initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ type: "spring", stiffness: 420, damping: 32 }}
                   className="flex justify-start min-w-0"
                 >
-                  <div className="max-w-[86%] min-w-0 overflow-hidden px-4 py-3 rounded-2xl rounded-bl-md liquid-glass agent-md">
+                  <div className="max-w-[94%] min-w-0 overflow-hidden px-1 py-1 agent-md">
                     <AgentMarkdown
                       content={msg.content}
                       onOpenInDbConsole={onOpenInDbConsole}
@@ -962,14 +999,25 @@ export const AgentView: React.FC<AgentViewProps> = ({
               )}
               className="flex-1 bg-transparent px-1.5 py-1.5 text-[13px] outline-none select-text"
             />
-            <button
-              disabled={busy || (!draft.trim() && attachedImages.length === 0 && quotedLogs.length === 0)}
-              onClick={handleSend}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-45 transition cursor-pointer shrink-0"
-            >
-              <Send className="w-3.5 h-3.5" />
-              {busy ? t("处理中", "Running") : t("发送", "Send")}
-            </button>
+            {busy ? (
+              <button
+                type="button"
+                onClick={onCancel}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium bg-rose-500/12 text-rose-600 dark:text-rose-400 hover:bg-rose-500/20 border border-rose-500/25 transition cursor-pointer shrink-0"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                {t("停止", "Stop")}
+              </button>
+            ) : (
+              <button
+                disabled={!draft.trim() && attachedImages.length === 0 && quotedLogs.length === 0}
+                onClick={handleSend}
+                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-[12.5px] font-medium bg-[var(--primary-bg)] text-[var(--primary-fg)] hover:opacity-90 disabled:opacity-45 transition cursor-pointer shrink-0"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {t("发送", "Send")}
+              </button>
+            )}
           </div>
         </div>
       </div>
@@ -1083,7 +1131,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                       ...agentConfig,
                       base_url: baseUrl.trim(),
                       model: model.trim(),
-                      max_tool_steps: Math.max(1, Math.min(30, parseInt(maxSteps, 10) || 20)),
+                      max_tool_steps: Math.max(1, Math.min(50, parseInt(maxSteps, 10) || 30)),
                     },
                     apiKey.trim() || undefined
                   );

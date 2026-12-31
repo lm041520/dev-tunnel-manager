@@ -5,10 +5,10 @@ use crate::config::{
     ServerProfile, TunnelPreset, TunnelRule, UiConfig,
 };
 use crate::models::{
-    AgentChatMessage, CloudCheckpointInfo, CloudCheckpointProgress, ConnectionTestResult,
-    ContainerInfo, DbQueryResult, DiagnosticLogEntry, DockerDiskUsage, EnvInspectionReport,
-    FullSnapshot, LocalServiceRuntimeStatus, PendingPrompt, PortConflict, PreflightReport,
-    ServerMetrics, SyncDirection, SyncProgress, TunnelRuntimeStatus,
+    AgentChatMessage, AgentTokenUsage, CloudCheckpointInfo, CloudCheckpointProgress,
+    ConnectionTestResult, ContainerInfo, DbQueryResult, DiagnosticLogEntry, DockerDiskUsage,
+    EnvInspectionReport, FullSnapshot, LocalHostMetrics, LocalServiceRuntimeStatus, PendingPrompt,
+    PortConflict, PreflightReport, ServerMetrics, SyncDirection, SyncProgress, TunnelRuntimeStatus,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,6 +230,8 @@ pub enum IpcRequest {
         #[serde(default)]
         images: Vec<String>,
     },
+    /// Aborts the currently running Ops Agent turn immediately.
+    AgentCancel,
     /// Clears messages in the active Ops Agent session.
     AgentClearHistory,
     /// Creates a new Ops Agent conversation session and makes it active.
@@ -244,7 +246,7 @@ pub enum IpcRequest {
     AgentDeleteSession {
         session_id: String,
     },
-    /// Reads a local Markdown memory file (`"global"` or `"server:<profile_id>"`).
+    /// Reads a local Markdown memory file (`"global"`, `"server:<profile_id>"`, or `"project:<project_id>"`).
     GetMemory {
         scope: String,
     },
@@ -256,6 +258,16 @@ pub enum IpcRequest {
     /// Uses the configured LLM to deduplicate, prune outdated entries, and compact a memory file.
     ConsolidateMemory {
         scope: String,
+    },
+    /// Lists all saved project experience memory IDs under `memory/projects/`.
+    ListMemoryProjects,
+    /// Deletes a project experience memory file from `memory/projects/`.
+    DeleteMemoryProject {
+        project_id: String,
+    },
+    /// Sets or clears the active project memory injected into Ops Agent prompts.
+    SetActiveMemoryProject {
+        project_id: Option<String>,
     },
     /// Clears persisted lightweight DB query history.
     ClearQueryHistory,
@@ -361,6 +373,9 @@ pub enum IpcResponse {
         path: String,
         content: String,
     },
+    MemoryProjects {
+        items: Vec<String>,
+    },
     LocalServiceLogs {
         service_id: String,
         lines: Vec<String>,
@@ -403,6 +418,8 @@ pub enum IpcEvent {
     AgentBusyChanged {
         busy: bool,
     },
+    AgentUsageUpdated(AgentTokenUsage),
+    LocalHostMetricsUpdated(LocalHostMetrics),
     TerminalOutput {
         session_id: String,
         data_b64: String,

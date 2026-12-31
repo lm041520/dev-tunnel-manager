@@ -10,11 +10,12 @@ use chrono::Utc;
 use dtm_common::config::DbKind;
 use dtm_common::ipc::{DockerOp, IpcEvent, IpcRequest, IpcResponse};
 use dtm_common::models::{
-    AgentChatMessage, AgentRole, AgentSessionSummary, AuditEntry, ConnectionTestResult, PromptKind,
+    AgentChatMessage, AgentRole, AgentSessionSummary, AgentTokenUsage, AuditEntry,
+    ConnectionTestResult, PromptKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use tracing::warn;
 
 use crate::env::redact_url_password;
@@ -410,18 +411,18 @@ pub fn build_tool_schemas() -> Vec<Value> {
         ),
         tool_def(
             "read_memory",
-            "Read a local Markdown long-term memory file ('global' or 'server:<profile_id>') (L1 read-only).",
+            "Read a local Markdown long-term memory file ('global', 'server:<profile_id>', or 'project:<project_id>') (L1 read-only).",
             json!({
                 "type": "object",
                 "properties": {
-                    "scope": { "type": "string", "description": "'global' or 'server:<profile_id>'" }
+                    "scope": { "type": "string", "description": "'global', 'server:<profile_id>', or 'project:<project_id>'" }
                 },
                 "required": ["scope"]
             }),
         ),
         tool_def(
             "search_memory",
-            "Search across all local Markdown memory files for a keyword (L1 read-only).",
+            "Search across all local Markdown memory files (global, server, and project memories) for a keyword (L1 read-only).",
             json!({
                 "type": "object",
                 "properties": {
@@ -432,13 +433,13 @@ pub fn build_tool_schemas() -> Vec<Value> {
         ),
         tool_def(
             "save_memory",
-            "Save or update a durable fact, user preference, or troubleshooting lesson into local Markdown memory (L2 reversible; never store secrets).",
+            "Save or update a durable fact, user preference, server note, or project query/architecture experience into local Markdown memory (L2 reversible; never store secrets).",
             json!({
                 "type": "object",
                 "properties": {
-                    "scope": { "type": "string", "description": "'global' for user preferences, or 'server:<profile_id>' for server-specific facts" },
-                    "section": { "type": "string", "enum": ["preferences", "facts", "incidents"] },
-                    "content": { "type": "string", "description": "One concise sentence summarizing the durable fact" },
+                    "scope": { "type": "string", "description": "'global' for user preferences, 'server:<profile_id>' for server facts, or 'project:<project_id>' for project architecture, schemas & query playbooks" },
+                    "section": { "type": "string", "enum": ["preferences", "facts", "incidents", "overview", "schema", "queries"] },
+                    "content": { "type": "string", "description": "One concise sentence summarizing the durable fact or query playbook" },
                     "replace_old": { "type": "string", "description": "Optional substring of an outdated entry to replace in place" }
                 },
                 "required": ["scope", "section", "content"]
@@ -502,7 +503,9 @@ pub struct OpsAgentService {
     store: Arc<StateStore>,
     active_session_id: RwLock<Option<String>>,
     messages: RwLock<Vec<AgentChatMessage>>,
+    session_usage: RwLock<AgentTokenUsage>,
     busy: AtomicBool,
+    active_abort: Mutex<Option<tokio::task::AbortHandle>>,
     msg_counter: AtomicU64,
     http: reqwest::Client,
 }
@@ -528,9 +531,27 @@ impl OpsAgentService {
             store,
             active_session_id: RwLock::new(initial_sid),
             messages: RwLock::new(initial_msgs),
+            session_usage: RwLock::new(AgentTokenUsage::default()),
             busy: AtomicBool::new(false),
+            active_abort: Mutex::new(None),
             msg_counter: AtomicU64::new(1),
             http,
+        }
+    }
+
+    pub async fn session_usage(&self) -> AgentTokenUsage {
+        self.session_usage.read().await.clone()
+    }
+
+    pub async fn cancel(&self, facade: &CoreFacade) {
+        let handle = self.active_abort.lock().await.take();
+        if let Some(h) = handle {
+            h.abort();
+        }
+        if self.busy.swap(false, Ordering::SeqCst) {
+            self.push_message(facade, AgentRole::Assistant, "已手动停止本次执行。", None)
+                .await;
+            facade.emit_event(IpcEvent::AgentBusyChanged { busy: false });
         }
     }
 
@@ -551,6 +572,7 @@ impl OpsAgentService {
         let _ = self.store.create_agent_session(&sid, "新对话", profile_id);
         *self.active_session_id.write().await = Some(sid.clone());
         self.messages.write().await.clear();
+        *self.session_usage.write().await = AgentTokenUsage::default();
         sid
     }
 
@@ -558,6 +580,7 @@ impl OpsAgentService {
         let msgs = self.store.load_agent_messages(session_id)?;
         *self.active_session_id.write().await = Some(session_id.to_string());
         *self.messages.write().await = msgs;
+        *self.session_usage.write().await = AgentTokenUsage::default();
         Ok(())
     }
 
@@ -587,6 +610,7 @@ impl OpsAgentService {
             let _ = self.store.clear_agent_session_messages(&sid);
         }
         self.messages.write().await.clear();
+        *self.session_usage.write().await = AgentTokenUsage::default();
     }
 
     /// On-demand LLM reflection & pruning: deduplicates, removes contradictions/outdated entries,
@@ -614,11 +638,16 @@ impl OpsAgentService {
         }
 
         let endpoint = resolve_chat_completions_url(&base_url);
+        let headings_rule = if scope.trim().starts_with("project:") {
+            "1. 严格保留 4 个二级标题：`## 项目概览与服务架构`、`## 数据模型与字段约定`、`## 高频查询与核对套路`、`## 排障经验与已知现象`。"
+        } else {
+            "1. 严格保留 3 个二级标题：`## 用户偏好`、`## 环境与容器事实`、`## 排障经验`。"
+        };
         let prompt = format!(
             "你是运维记忆整理助手。请整理下面的本地 Markdown 记忆文件：\n\
-            1. 严格保留 3 个二级标题：`## 用户偏好`、`## 环境与容器事实`、`## 排障经验`。\n\
+            {headings_rule}\n\
             2. 合并重复条目，剔除已过时或互相矛盾的旧记录（保留最新日期的事实）。\n\
-            3. 每条用 `- [YYYY-MM-DD] 精简一句话` 格式，总长度控制在 1200 字符以内。\n\
+            3. 每条用 `- [YYYY-MM-DD] 精简一句话` 格式，总长度控制在 6000 字符以内。\n\
             4. 严禁输出任何密码/Token/密钥，只输出整理后的纯 Markdown 内容，不要加代码块包裹。\n\n\
             当前内容：\n{current_md}"
         );
@@ -830,21 +859,24 @@ impl OpsAgentService {
 
         let svc = self.clone();
         let has_images = !clean_images.is_empty();
-        tokio::spawn(async move {
+        let facade_for_task = facade.clone();
+        let join_handle = tokio::spawn(async move {
             if let Err(err) = svc
-                .run_conversation_turn(&facade, profile_id, clean_images)
+                .run_conversation_turn(&facade_for_task, profile_id, clean_images)
                 .await
             {
                 let mut err_msg = format!("执行中断：{err:#}");
                 if has_images && (err_msg.contains("400") || err_msg.contains("422") || err_msg.contains("image")) {
                     err_msg.push_str("\n\n提示：当前配置的模型可能不支持图片输入，可在右上角「API 配置」换用多模态模型（如 gpt-4o-mini / gemini / qwen-vl），或直接点击日志中的「问 Agent」发送文本。");
                 }
-                svc.push_message(&facade, AgentRole::Assistant, err_msg, None)
+                svc.push_message(&facade_for_task, AgentRole::Assistant, err_msg, None)
                     .await;
             }
+            *svc.active_abort.lock().await = None;
             svc.busy.store(false, Ordering::SeqCst);
-            facade.emit_event(IpcEvent::AgentBusyChanged { busy: false });
+            facade_for_task.emit_event(IpcEvent::AgentBusyChanged { busy: false });
         });
+        *self.active_abort.lock().await = Some(join_handle.abort_handle());
 
         Ok(())
     }
@@ -901,7 +933,7 @@ impl OpsAgentService {
 
         let memory_block = facade
             .memory()
-            .build_prompt_context(default_pid.as_deref());
+            .build_prompt_context(default_pid.as_deref(), agent_cfg.active_project.as_deref());
 
         // Prefix-cache optimization:
         // Layer 1 (Message 0): 100% static immutable system prompt (byte-identical across all
@@ -927,8 +959,9 @@ Core Rules:
         // Layer 2 (Message 1): Semi-static runtime context (active profile + local Markdown memory,
         // zero timestamps or volatile metrics so multi-step tool loops & multi-turn chats hit cache).
         let runtime_context = format!(
-            "Active server profile_id: {}{}",
+            "Active server profile_id: {}\nActive project memory: {}{}",
             default_pid.as_deref().unwrap_or("(none)"),
+            agent_cfg.active_project.as_deref().unwrap_or("(none)"),
             memory_block
         );
         oai_messages.push(json!({
@@ -979,7 +1012,7 @@ Core Rules:
         }
 
         let tools = build_tool_schemas();
-        let max_steps = agent_cfg.max_tool_steps.clamp(1, 30);
+        let max_steps = agent_cfg.max_tool_steps.clamp(1, 50);
         let endpoint = resolve_chat_completions_url(&base_url);
 
         for _step in 0..max_steps {
@@ -1033,6 +1066,31 @@ Core Rules:
 
             let parsed: ChatCompletionResponse = serde_json::from_str(&raw_text)
                 .context("无法解析 LLM 返回的 OpenAI 兼容 JSON")?;
+            if let Some(usage) = parsed.usage {
+                let cached = usage
+                    .prompt_cache_hit_tokens
+                    .or_else(|| {
+                        usage
+                            .prompt_tokens_details
+                            .and_then(|d| d.cached_tokens)
+                    })
+                    .unwrap_or(0);
+                let total = if usage.total_tokens > 0 {
+                    usage.total_tokens
+                } else {
+                    usage.prompt_tokens + usage.completion_tokens
+                };
+                let updated = {
+                    let mut acc = self.session_usage.write().await;
+                    acc.prompt_tokens = acc.prompt_tokens.saturating_add(usage.prompt_tokens);
+                    acc.cached_tokens = acc.cached_tokens.saturating_add(cached);
+                    acc.completion_tokens = acc.completion_tokens.saturating_add(usage.completion_tokens);
+                    acc.total_tokens = acc.total_tokens.saturating_add(total);
+                    acc.requests = acc.requests.saturating_add(1);
+                    acc.clone()
+                };
+                facade.emit_event(IpcEvent::AgentUsageUpdated(updated));
+            }
             let Some(choice) = parsed.choices.into_iter().next() else {
                 bail!("LLM 返回了空的 choices 列表");
             };
@@ -1904,6 +1962,28 @@ impl OpsAgentService {
 #[derive(Debug, Deserialize)]
 struct ChatCompletionResponse {
     choices: Vec<ChatChoice>,
+    #[serde(default)]
+    usage: Option<ChatUsage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatUsage {
+    #[serde(default)]
+    prompt_tokens: u64,
+    #[serde(default)]
+    completion_tokens: u64,
+    #[serde(default)]
+    total_tokens: u64,
+    #[serde(default)]
+    prompt_cache_hit_tokens: Option<u64>,
+    #[serde(default)]
+    prompt_tokens_details: Option<ChatPromptTokensDetails>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ChatPromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]

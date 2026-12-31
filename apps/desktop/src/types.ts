@@ -151,6 +151,7 @@ export interface AgentConfig {
   model: string;
   api_key_secret_ref?: string | null;
   max_tool_steps: number;
+  active_project?: string | null;
 }
 
 export interface UiConfig {
@@ -353,6 +354,21 @@ export interface QueryHistoryEntry {
   created_at: string;
 }
 
+export interface LocalHostMetrics {
+  cpu_percent: number;
+  mem_used_mb: number;
+  mem_total_mb: number;
+  mem_percent: number;
+}
+
+export interface AgentTokenUsage {
+  prompt_tokens: number;
+  cached_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  requests: number;
+}
+
 export interface FullSnapshot {
   config: AppConfig;
   tunnels: TunnelRuntimeStatus[];
@@ -366,6 +382,8 @@ export interface FullSnapshot {
   active_agent_session_id?: string | null;
   agent_messages: AgentChatMessage[];
   agent_busy: boolean;
+  agent_usage?: AgentTokenUsage;
+  local_host_metrics?: LocalHostMetrics | null;
   query_history: QueryHistoryEntry[];
   custom_container_groups: Record<string, string[]>;
   container_group_overrides: Record<string, Record<string, string>>;
