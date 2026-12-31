@@ -1240,6 +1240,7 @@ export const App: React.FC = () => {
           {activeTab === "sync" && (
             <SyncView
               profile={activeProfile}
+              containers={activeContainers}
               progress={snapshot.sync_progress}
               snapshotStats={snapshot.snapshot_stats}
               cloudCheckpoints={

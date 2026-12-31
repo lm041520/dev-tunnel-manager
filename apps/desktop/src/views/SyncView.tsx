@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { motion } from "motion/react";
 import NumberFlow from "@number-flow/react";
 import {
@@ -21,10 +21,12 @@ import {
   Database,
   Pencil,
   X,
+  Zap,
 } from "lucide-react";
 import type {
   CloudCheckpointInfo,
   CloudCheckpointProgress,
+  ContainerInfo,
   LocalSnapshotStats,
   ServerProfile,
   SyncDirection,
@@ -37,6 +39,7 @@ import { useI18n } from "../lib/i18n";
 
 interface SyncViewProps {
   profile?: ServerProfile;
+  containers: ContainerInfo[];
   progress?: SyncProgress | null;
   snapshotStats: LocalSnapshotStats;
   cloudCheckpoints: CloudCheckpointInfo[];
@@ -69,6 +72,7 @@ interface SyncViewProps {
 
 export const SyncView: React.FC<SyncViewProps> = ({
   profile,
+  containers,
   progress,
   snapshotStats,
   cloudCheckpoints,
@@ -120,6 +124,51 @@ export const SyncView: React.FC<SyncViewProps> = ({
 
   const isRunning = progress?.is_running ?? false;
   const isCkptRunning = cloudProgress?.is_running ?? false;
+
+  const pgContainerOptions = useMemo(() => {
+    const score = (c: ContainerInfo) => {
+      const hay = `${c.name} ${c.image}`.toLowerCase();
+      const isPg = hay.includes("postgres") || hay.includes("pg");
+      const isUp = c.state === "running";
+      return (isPg ? 2 : 0) + (isUp ? 1 : 0);
+    };
+    return [...containers].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  }, [containers]);
+
+  const neoContainerOptions = useMemo(() => {
+    const score = (c: ContainerInfo) => {
+      const hay = `${c.name} ${c.image}`.toLowerCase();
+      const isNeo = hay.includes("neo4j");
+      const isUp = c.state === "running";
+      return (isNeo ? 2 : 0) + (isUp ? 1 : 0);
+    };
+    return [...containers].sort((a, b) => score(b) - score(a) || a.name.localeCompare(b.name));
+  }, [containers]);
+
+  const autoMatchRunningContainers = () => {
+    const runPg = containers.find(
+      (c) =>
+        c.state === "running" &&
+        (`${c.name} ${c.image}`.toLowerCase().includes("postgres") ||
+          `${c.name} ${c.image}`.toLowerCase().includes("pg"))
+    );
+    const runNeo = containers.find(
+      (c) =>
+        c.state === "running" && `${c.name} ${c.image}`.toLowerCase().includes("neo4j")
+    );
+    if (runPg) setRemotePg(runPg.name);
+    if (runNeo) setRemoteNeo(runNeo.name);
+    if (!runPg && !runNeo) {
+      onToast(t("未检测到正在运行的远端 PG 或 Neo4j 容器", "No running remote PG/Neo4j container found"), true);
+    } else {
+      onToast(
+        t(
+          `已匹配运行中容器：${[runPg?.name, runNeo?.name].filter(Boolean).join(" / ")}`,
+          `Matched running: ${[runPg?.name, runNeo?.name].filter(Boolean).join(" / ")}`
+        )
+      );
+    }
+  };
 
   useEffect(() => {
     if (profile?.id && subTab === "checkpoints") {
@@ -996,12 +1045,30 @@ export const SyncView: React.FC<SyncViewProps> = ({
       <Modal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        title="同步容器映射配置"
+        title={t("同步容器映射配置", "Sync Container Mapping")}
       >
-        <div className="space-y-3 text-[12.5px]">
+        <div className="space-y-3.5 text-[12.5px]">
+          {containers.length > 0 && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[var(--subtle)] border border-[var(--border)]">
+              <span className="text-[11.5px] text-[var(--text-secondary)]">
+                {t("切换不同环境库时，可一键匹配当前运行中的远端容器", "Quickly bind currently running remote DB containers")}
+              </span>
+              <button
+                type="button"
+                onClick={autoMatchRunningContainers}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11.5px] font-medium bg-[var(--accent)]/12 text-[var(--accent)] hover:bg-[var(--accent)]/20 transition cursor-pointer shrink-0"
+              >
+                <Zap className="w-3 h-3" />
+                {t("自动匹配运行中", "Auto-Match Running")}
+              </button>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[var(--text-secondary)] mb-1">本地 PG 容器名</label>
+              <label className="block text-[var(--text-secondary)] mb-1">
+                {t("本地 PG 容器名", "Local PG Container")}
+              </label>
               <input
                 value={localPg}
                 onChange={(e) => setLocalPg(e.target.value)}
@@ -1009,17 +1076,39 @@ export const SyncView: React.FC<SyncViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[var(--text-secondary)] mb-1">云端 PG 容器名</label>
-              <input
-                value={remotePg}
-                onChange={(e) => setRemotePg(e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
-              />
+              <label className="block text-[var(--text-secondary)] mb-1">
+                {t("云端 PG 容器名", "Remote PG Container")}
+              </label>
+              {pgContainerOptions.length > 0 ? (
+                <select
+                  value={remotePg}
+                  onChange={(e) => setRemotePg(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--card-solid)] border border-[var(--border-strong)] font-mono text-[12px] outline-none focus:border-[var(--accent)] cursor-pointer"
+                >
+                  {remotePg && !pgContainerOptions.some((c) => c.name === remotePg) && (
+                    <option value={remotePg}>{remotePg}</option>
+                  )}
+                  {pgContainerOptions.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.state === "running" ? "● " : "○ "}
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  value={remotePg}
+                  onChange={(e) => setRemotePg(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
+                />
+              )}
             </div>
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="block text-[var(--text-secondary)] mb-1">本地 Neo4j 容器名</label>
+              <label className="block text-[var(--text-secondary)] mb-1">
+                {t("本地 Neo4j 容器名", "Local Neo4j Container")}
+              </label>
               <input
                 value={localNeo}
                 onChange={(e) => setLocalNeo(e.target.value)}
@@ -1027,12 +1116,32 @@ export const SyncView: React.FC<SyncViewProps> = ({
               />
             </div>
             <div>
-              <label className="block text-[var(--text-secondary)] mb-1">云端 Neo4j 容器名</label>
-              <input
-                value={remoteNeo}
-                onChange={(e) => setRemoteNeo(e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
-              />
+              <label className="block text-[var(--text-secondary)] mb-1">
+                {t("云端 Neo4j 容器名", "Remote Neo4j Container")}
+              </label>
+              {neoContainerOptions.length > 0 ? (
+                <select
+                  value={remoteNeo}
+                  onChange={(e) => setRemoteNeo(e.target.value)}
+                  className="w-full px-2.5 py-1.5 rounded-lg bg-[var(--card-solid)] border border-[var(--border-strong)] font-mono text-[12px] outline-none focus:border-[var(--accent)] cursor-pointer"
+                >
+                  {remoteNeo && !neoContainerOptions.some((c) => c.name === remoteNeo) && (
+                    <option value={remoteNeo}>{remoteNeo}</option>
+                  )}
+                  {neoContainerOptions.map((c) => (
+                    <option key={c.id} value={c.name}>
+                      {c.state === "running" ? "● " : "○ "}
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  value={remoteNeo}
+                  onChange={(e) => setRemoteNeo(e.target.value)}
+                  className="w-full px-3 py-1.5 rounded-lg nordic-subtle font-mono outline-none"
+                />
+              )}
             </div>
           </div>
           <label className="flex items-center gap-2 cursor-pointer pt-1">
@@ -1041,14 +1150,14 @@ export const SyncView: React.FC<SyncViewProps> = ({
               checked={dailyBackup}
               onChange={(e) => setDailyBackup(e.target.checked)}
             />
-            <span>开启每日自动只读备份</span>
+            <span>{t("开启每日自动只读备份", "Enable daily automatic read-only backup")}</span>
           </label>
           <div className="flex justify-end gap-2 pt-3 border-t border-[var(--border)]">
             <button
               onClick={() => setSettingsOpen(false)}
               className="px-3.5 py-1.5 rounded-lg nordic-subtle cursor-pointer"
             >
-              取消
+              {t("取消", "Cancel")}
             </button>
             <button
               onClick={() => {
@@ -1065,9 +1174,9 @@ export const SyncView: React.FC<SyncViewProps> = ({
                 });
                 setSettingsOpen(false);
               }}
-              className="px-4 py-1.5 rounded-lg bg-[var(--primary-bg)] text-[var(--primary-fg)] font-medium cursor-pointer"
+              className="px-4 py-1.5 rounded-lg bg-gradient-to-br from-[#4f6cf5] to-[#6366f1] text-white font-medium cursor-pointer"
             >
-              保存配置
+              {t("保存配置", "Save")}
             </button>
           </div>
         </div>
