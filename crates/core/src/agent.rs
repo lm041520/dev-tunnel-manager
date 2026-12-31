@@ -916,7 +916,8 @@ Core Rules:
 4. When the user mentions `@name`, match it to the corresponding remote Docker container, local managed service, or SSH tunnel and inspect/operate on it directly.
 5. Safety tiers are enforced by the host: L1 tools are read-only, L2 tools are reversible (e.g. creating checkpoints, starting presets/services, read-only backups), and L3 tools (stopping containers, restoring checkpoints, Pull/Push sync, switching .env, full shutdown, killing PIDs) trigger an interactive user approval modal.
 6. Before risky database experiments or migrations, proactively offer or run `create_cloud_checkpoint` when asked, and restore via `restore_cloud_checkpoint` on request.
-7. When the user asks to remember a preference/rule, or when you discover a reusable server fact/fix, call `save_memory` (never store passwords, tokens, or API keys).";
+7. When the user asks to remember a preference/rule, or when you discover a reusable server fact/fix, call `save_memory` (never store passwords, tokens, or API keys).
+8. Presentation: Format multi-row database results, table inventories, row counts, and container/service summaries as clean Markdown tables instead of dense prose. For Neo4j entity-relationship graphs, schema relations, or service topologies, render a compact ```mermaid flowchart LR``` diagram (quote node labels containing special characters). Wrap runnable SQL, Cypher, or Redis commands in fenced `sql` / `cypher` / `redis` code blocks so the user can open them directly in the DB Console.";
 
         let mut oai_messages: Vec<Value> = vec![json!({
             "role": "system",

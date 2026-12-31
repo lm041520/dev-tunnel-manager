@@ -154,6 +154,7 @@ export const App: React.FC = () => {
   const [cmdQuery, setCmdQuery] = useState("");
   const [localServiceLogs, setLocalServiceLogs] = useState<Record<string, string[]>>({});
   const [agentQuotes, setAgentQuotes] = useState<AgentQuotedLog[]>([]);
+  const [pendingDbDraft, setPendingDbDraft] = useState<{ dbKind: DbKind; query: string } | null>(null);
 
   const handleQuoteToAgent = useCallback(
     (q: { source: string; content: string; lineCount: number }) => {
@@ -1087,6 +1088,8 @@ export const App: React.FC = () => {
               queryResult={queryResult}
               envReport={envReport}
               isLoading={queryLoading}
+              pendingQueryDraft={pendingDbDraft}
+              onConsumeQueryDraft={() => setPendingDbDraft(null)}
               onRunQuery={async (pid, dbKind: DbKind, query, allowWrite) => {
                 setQueryLoading(true);
                 const r = await callAction({
@@ -1324,6 +1327,11 @@ export const App: React.FC = () => {
                 fetchSnapshot();
               }}
               onOpenMemory={() => setMemoryOpen(true)}
+              onOpenInDbConsole={(dbKind, query) => {
+                setPendingDbDraft({ dbKind, query });
+                setActiveTab("data");
+                showToast(t("已填入轻量查库台", "Loaded into DB Console"));
+              }}
               onClear={async () => {
                 await callAction({ type: "agent_clear_history" });
                 fetchSnapshot();

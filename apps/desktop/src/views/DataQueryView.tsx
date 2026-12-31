@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import NumberFlow from "@number-flow/react";
 import {
   Lock,
@@ -65,6 +65,8 @@ interface DataQueryViewProps {
   queryResult: DbQueryResult | null;
   envReport: EnvInspectionReport | null;
   isLoading: boolean;
+  pendingQueryDraft?: { dbKind: DbKind; query: string } | null;
+  onConsumeQueryDraft?: () => void;
   onRunQuery: (profileId: string, dbKind: DbKind, query: string, allowWrite: boolean) => void;
   onClearHistory: () => void;
   onLaunchClient: (profileId: string, dbKind: DbKind) => void;
@@ -100,6 +102,8 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
   queryResult,
   envReport,
   isLoading,
+  pendingQueryDraft,
+  onConsumeQueryDraft,
   onRunQuery,
   onClearHistory,
   onLaunchClient,
@@ -114,6 +118,13 @@ export const DataQueryView: React.FC<DataQueryViewProps> = ({
   const { t } = useI18n();
   const [dbKind, setDbKind] = useState<DbKind>("postgres");
   const [query, setQuery] = useState(DEFAULT_QUERIES.postgres);
+
+  useEffect(() => {
+    if (!pendingQueryDraft) return;
+    setDbKind(pendingQueryDraft.dbKind);
+    setQuery(pendingQueryDraft.query);
+    onConsumeQueryDraft?.();
+  }, [pendingQueryDraft, onConsumeQueryDraft]);
   const [readOnlyLock, setReadOnlyLock] = useState(true);
   const [showHistory, setShowHistory] = useState(false);
   const [snippetModalOpen, setSnippetModalOpen] = useState(false);

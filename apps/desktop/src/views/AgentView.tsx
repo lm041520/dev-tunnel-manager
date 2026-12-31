@@ -1,7 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import {
   Sparkles,
   SlidersHorizontal,
@@ -22,18 +20,21 @@ import {
   ChevronRight,
   FolderGit2,
   Quote,
+  ArrowDown,
 } from "lucide-react";
 import type {
   AgentChatMessage,
   AgentConfig,
   AgentSessionSummary,
   ContainerInfo,
+  DbKind,
   LocalServiceConfig,
   TunnelRule,
 } from "../types";
 import { Modal } from "../components/Modal";
 import { SpotlightCard } from "../components/SpotlightCard";
-import { AgentToolCard } from "../components/AgentToolCard";
+import { AgentToolGroup } from "../components/AgentToolCard";
+import { AgentMarkdown } from "../components/AgentMarkdown";
 import { SelectionPopover } from "../components/SelectionPopover";
 import { useI18n } from "../lib/i18n";
 
@@ -64,6 +65,7 @@ interface AgentViewProps {
   onSelectSession: (sessionId: string) => void;
   onDeleteSession: (sessionId: string) => void;
   onOpenMemory: () => void;
+  onOpenInDbConsole?: (dbKind: DbKind, query: string) => void;
   onClear: () => void;
   onSaveConfig: (config: AgentConfig, apiKey?: string) => void;
   onTestConnection: (baseUrl: string, model: string, apiKeyOverride?: string) => void;
@@ -140,6 +142,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
   onSelectSession,
   onDeleteSession,
   onOpenMemory,
+  onOpenInDbConsole,
   onClear,
   onSaveConfig,
   onTestConnection,
@@ -159,8 +162,23 @@ export const AgentView: React.FC<AgentViewProps> = ({
   const [apiKey, setApiKey] = useState("");
   const [maxSteps, setMaxSteps] = useState(String(agentConfig.max_tool_steps));
   const scrollRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement>(null);
+  const pinnedToBottomRef = useRef(true);
+  const [showScrollBottom, setShowScrollBottom] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const scrollToBottom = (smooth = false) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    pinnedToBottomRef.current = true;
+    setShowScrollBottom(false);
+    if (smooth) {
+      el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
+  };
 
   const mentionCategories = useMemo(() => {
     const cats: { key: string; label: string; kind: "container" | "service" | "tunnel"; items: MentionItem[] }[] = [];
@@ -278,10 +296,46 @@ export const AgentView: React.FC<AgentViewProps> = ({
   };
 
   useEffect(() => {
-    if (scrollRef.current) {
-      scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    if (!pinnedToBottomRef.current) return;
+    const raf = requestAnimationFrame(() => {
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [messages.length, busy, activeSessionId]);
+
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    const ro = new ResizeObserver(() => {
+      if (pinnedToBottomRef.current && scrollRef.current) {
+        scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+      }
+    });
+    ro.observe(content);
+    return () => ro.disconnect();
+  }, [messages.length === 0]);
+
+  const groupedTranscript = useMemo(() => {
+    const out: (
+      | { kind: "message"; msg: AgentChatMessage }
+      | { kind: "tools"; id: string; items: AgentChatMessage[] }
+    )[] = [];
+    for (const msg of messages) {
+      if (msg.role === "tool") {
+        const last = out[out.length - 1];
+        if (last && last.kind === "tools") {
+          last.items.push(msg);
+        } else {
+          out.push({ kind: "tools", id: `tools-${msg.id}`, items: [msg] });
+        }
+      } else {
+        out.push({ kind: "message", msg });
+      }
     }
-  }, [messages.length, busy]);
+    return out;
+  }, [messages]);
 
   const openSettings = () => {
     setBaseUrl(agentConfig.base_url);
@@ -313,6 +367,8 @@ export const AgentView: React.FC<AgentViewProps> = ({
     setDraft("");
     setAttachedImages([]);
     if (quotedLogs.length > 0) onClearQuotes();
+    pinnedToBottomRef.current = true;
+    setShowScrollBottom(false);
     onSend(activeProfileId, finalMessage, imgs);
   };
 
@@ -438,10 +494,19 @@ export const AgentView: React.FC<AgentViewProps> = ({
       </div>
 
       {/* Chat Transcript */}
-      <div
-        ref={scrollRef}
-        className="nordic-card rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto space-y-3 select-text"
-      >
+      <div className="relative flex-1 min-h-0 flex flex-col">
+        <div
+          ref={scrollRef}
+          onScroll={() => {
+            const el = scrollRef.current;
+            if (!el) return;
+            const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+            const nearBottom = dist < 72;
+            pinnedToBottomRef.current = nearBottom;
+            setShowScrollBottom(!nearBottom && el.scrollHeight > el.clientHeight + 120);
+          }}
+          className="nordic-card rounded-2xl p-4 flex-1 min-h-0 overflow-y-auto select-text"
+        >
         {messages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center py-8 space-y-4">
             <div className="w-12 h-12 rounded-2xl bg-[var(--accent)]/12 text-[var(--accent)] flex items-center justify-center">
@@ -469,8 +534,19 @@ export const AgentView: React.FC<AgentViewProps> = ({
             </div>
           </div>
         ) : (
-          <>
-            {messages.map((msg) => {
+          <div ref={contentRef} className="space-y-3">
+            {groupedTranscript.map((entry, idx) => {
+              if (entry.kind === "tools") {
+                const isLast = idx === groupedTranscript.length - 1;
+                return (
+                  <AgentToolGroup
+                    key={entry.id}
+                    items={entry.items}
+                    isRunning={busy && isLast}
+                  />
+                );
+              }
+              const msg = entry.msg;
               if (msg.role === "user") {
                 const quoteMatch = msg.content.match(/\[(?:引用日志|引用) · ([^\]]+)\]/);
                 const quoteSplit = quoteMatch?.index ?? -1;
@@ -510,9 +586,6 @@ export const AgentView: React.FC<AgentViewProps> = ({
                   </motion.div>
                 );
               }
-              if (msg.role === "tool") {
-                return <AgentToolCard key={msg.id} msg={msg} />;
-              }
               return (
                 <motion.div
                   key={msg.id}
@@ -522,7 +595,10 @@ export const AgentView: React.FC<AgentViewProps> = ({
                   className="flex justify-start min-w-0"
                 >
                   <div className="max-w-[86%] min-w-0 overflow-hidden px-4 py-3 rounded-2xl rounded-bl-md liquid-glass agent-md">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>{msg.content}</ReactMarkdown>
+                    <AgentMarkdown
+                      content={msg.content}
+                      onOpenInDbConsole={onOpenInDbConsole}
+                    />
                   </div>
                 </motion.div>
               );
@@ -533,7 +609,19 @@ export const AgentView: React.FC<AgentViewProps> = ({
                 <span>{t("Agent 正在调用白名单工具分析中...", "Agent is running whitelisted diagnostic tools...")}</span>
               </div>
             )}
-          </>
+          </div>
+        )}
+        </div>
+
+        {showScrollBottom && (
+          <button
+            type="button"
+            onClick={() => scrollToBottom(true)}
+            className="absolute bottom-3 right-4 z-20 inline-flex items-center gap-1 px-3 py-1.5 rounded-full bg-white/95 dark:bg-[#1d2230]/95 border border-[var(--border-strong)] shadow-lg text-[11.5px] font-medium text-[var(--text-primary)] hover:text-[var(--accent)] transition cursor-pointer"
+          >
+            <ArrowDown className="w-3.5 h-3.5" />
+            {t("回到底部", "Latest")}
+          </button>
         )}
       </div>
 

@@ -485,3 +485,85 @@ export const AgentToolCard: React.FC<{ msg: AgentChatMessage }> = ({ msg }) => {
     </motion.div>
   );
 };
+
+export const AgentToolGroup: React.FC<{
+  items: AgentChatMessage[];
+  isRunning?: boolean;
+}> = ({ items, isRunning = false }) => {
+  const { isEn, t } = useI18n();
+  const [open, setOpen] = useState(false);
+
+  if (items.length === 1) {
+    return <AgentToolCard msg={items[0]} />;
+  }
+
+  const errorCount = items.filter((m) => {
+    const trimmed = m.content.trim();
+    if (/^(ERROR|Error|Failed|执行失败)/i.test(trimmed)) return true;
+    const p = tryParseJson(trimmed);
+    return !!(p && typeof p === "object" && !Array.isArray(p) && (p as Record<string, unknown>).ok === false);
+  }).length;
+
+  const lastTool = items[items.length - 1];
+  const lastMeta = TOOL_META[lastTool?.tool_name || "tool"];
+  const lastLabel = lastMeta ? (isEn ? lastMeta.en : lastMeta.zh) : (lastTool?.tool_name || "tool");
+
+  return (
+    <motion.div
+      initial={{ opacity: 0, y: 4 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.16 }}
+      className="max-w-[86%]"
+    >
+      <div
+        className={`rounded-xl border transition-colors ${
+          open
+            ? "bg-[var(--card)]/70 border-[var(--border-strong)]"
+            : "bg-[var(--subtle)]/75 hover:bg-[var(--subtle)] border-[var(--border)]"
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => setOpen((v) => !v)}
+          className="w-full flex items-center justify-between gap-2 px-3 py-1.5 text-left cursor-pointer select-none"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <ChevronRight
+              className={`w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 transition-transform duration-150 ${
+                open ? "rotate-90" : ""
+              }`}
+            />
+            <Wrench className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+            <span className="text-[12px] font-medium text-[var(--text-primary)] shrink-0">
+              {isRunning
+                ? t(`正在执行 · 已完成 ${items.length} 步`, `Running · ${items.length} steps done`)
+                : t(`已执行 ${items.length} 个工具步骤`, `Ran ${items.length} tool steps`)}
+            </span>
+            <span className="text-[11.5px] text-[var(--text-muted)] truncate">
+              · {t("最近", "Latest")}: {lastLabel}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+            {errorCount > 0 ? (
+              <span className="inline-flex items-center gap-1 text-rose-500 font-medium">
+                <XCircle className="w-3.5 h-3.5" />
+                {errorCount}
+              </span>
+            ) : (
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
+            )}
+          </div>
+        </button>
+
+        {open && (
+          <div className="border-t border-[var(--border)] p-2 space-y-1.5">
+            {items.map((item) => (
+              <AgentToolCard key={item.id} msg={item} />
+            ))}
+          </div>
+        )}
+      </div>
+    </motion.div>
+  );
+};
