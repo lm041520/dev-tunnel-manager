@@ -11,6 +11,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useI18n } from "../lib/i18n";
+import { SelectionPopover } from "./SelectionPopover";
 
 export interface LogQuotePayload {
   source: string;
@@ -51,6 +52,7 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
   const [wrap, setWrap] = useState(true);
   const [autoScroll, setAutoScroll] = useState(true);
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number; selected: string } | null>(null);
+  const logBodyRef = useRef<HTMLDivElement>(null);
   const endRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -270,8 +272,9 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               </div>
             </div>
 
-            {/* Log Stream Body (supports right-click -> Ask Agent) */}
+            {/* Log Stream Body (supports floating selection popover & right-click -> Ask Agent) */}
             <div
+              ref={logBodyRef}
               onContextMenu={(e) => {
                 e.preventDefault();
                 const sel = window.getSelection()?.toString().trim() ?? "";
@@ -308,6 +311,13 @@ export const LogDrawer: React.FC<LogDrawerProps> = ({
               )}
               <div ref={endRef} />
             </div>
+
+            <SelectionPopover
+              containerRef={logBodyRef}
+              actionLabel={t("问 Agent", "Ask Agent")}
+              onAction={(selectedText) => handleAskAgent(selectedText)}
+              onCopy={() => onToast(t("已复制选中日志", "Copied selection"))}
+            />
 
             {/* Right-Click Context Menu */}
             {ctxMenu && (

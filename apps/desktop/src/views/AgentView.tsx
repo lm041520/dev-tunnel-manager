@@ -7,7 +7,6 @@ import {
   SlidersHorizontal,
   Trash2,
   Send,
-  Wrench,
   Zap,
   Loader2,
   Plus,
@@ -34,6 +33,8 @@ import type {
 } from "../types";
 import { Modal } from "../components/Modal";
 import { SpotlightCard } from "../components/SpotlightCard";
+import { AgentToolCard } from "../components/AgentToolCard";
+import { SelectionPopover } from "../components/SelectionPopover";
 import { useI18n } from "../lib/i18n";
 
 export interface AgentQuotedLog {
@@ -55,6 +56,7 @@ interface AgentViewProps {
   localServices: LocalServiceConfig[];
   tunnels: TunnelRule[];
   quotedLogs: AgentQuotedLog[];
+  onAddQuote: (quote: { source: string; content: string; lineCount: number }) => void;
   onRemoveQuote: (id: string) => void;
   onClearQuotes: () => void;
   onSend: (profileId: string | undefined, message: string, images?: string[]) => void;
@@ -130,6 +132,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
   localServices,
   tunnels,
   quotedLogs,
+  onAddQuote,
   onRemoveQuote,
   onClearQuotes,
   onSend,
@@ -304,7 +307,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
     if ((!trimmed && attachedImages.length === 0 && quotedLogs.length === 0) || busy) return;
     const imgs = attachedImages;
     const quotesBlock = quotedLogs
-      .map((q) => `[引用日志 · ${q.source} (${q.lineCount} 行)]\n\`\`\`\n${q.content}\n\`\`\``)
+      .map((q) => `[引用 · ${q.source} (${q.lineCount} 行)]\n\`\`\`\n${q.content}\n\`\`\``)
       .join("\n\n");
     const finalMessage = [trimmed, quotesBlock].filter(Boolean).join("\n\n");
     setDraft("");
@@ -469,13 +472,14 @@ export const AgentView: React.FC<AgentViewProps> = ({
           <>
             {messages.map((msg) => {
               if (msg.role === "user") {
-                const quoteSplit = msg.content.indexOf("[引用日志 · ");
+                const quoteMatch = msg.content.match(/\[(?:引用日志|引用) · ([^\]]+)\]/);
+                const quoteSplit = quoteMatch?.index ?? -1;
                 const mainText =
                   quoteSplit >= 0 ? msg.content.slice(0, quoteSplit).trim() : msg.content;
                 const quotePart = quoteSplit >= 0 ? msg.content.slice(quoteSplit).trim() : "";
-                const quoteHeader = quotePart.match(/^\[引用日志 · ([^\]]+)\]/)?.[1];
+                const quoteHeader = quoteMatch?.[1];
                 const quoteCode = quotePart
-                  .replace(/^\[引用日志 · [^\]]+\]\s*```[^\n]*\n?/, "")
+                  .replace(/^\[(?:引用日志|引用) · [^\]]+\]\s*```[^\n]*\n?/, "")
                   .replace(/```\s*$/, "");
                 return (
                   <motion.div
@@ -485,9 +489,9 @@ export const AgentView: React.FC<AgentViewProps> = ({
                     transition={{ type: "spring", stiffness: 420, damping: 32 }}
                     className="flex justify-end"
                   >
-                    <div className="max-w-[75%] space-y-2">
+                    <div className="max-w-[75%] space-y-2 flex flex-col items-end">
                       {quoteHeader && (
-                        <details className="rounded-xl bg-[var(--subtle)] border border-[var(--border)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)]">
+                        <details className="w-full rounded-xl bg-[var(--subtle)] border border-[var(--border)] px-3 py-1.5 text-[11.5px] text-[var(--text-secondary)]">
                           <summary className="flex items-center gap-1.5 cursor-pointer select-none font-medium text-[var(--accent)]">
                             <Quote className="w-3 h-3 shrink-0" />
                             <span className="truncate">{quoteHeader}</span>
@@ -498,7 +502,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                         </details>
                       )}
                       {mainText && (
-                        <div className="px-4 py-2.5 rounded-2xl rounded-br-md bg-[var(--primary-bg)] text-[var(--primary-fg)] text-[13.5px] leading-relaxed shadow-sm">
+                        <div className="px-4 py-2.5 rounded-2xl rounded-br-md bg-gradient-to-br from-[#4f6cf5] to-[#6366f1] text-white text-[13.5px] leading-relaxed shadow-[0_4px_14px_rgba(99,102,241,0.28)] whitespace-pre-wrap break-words">
                           {mainText}
                         </div>
                       )}
@@ -507,25 +511,7 @@ export const AgentView: React.FC<AgentViewProps> = ({
                 );
               }
               if (msg.role === "tool") {
-                return (
-                  <motion.details
-                    key={msg.id}
-                    initial={{ opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    className="max-w-[85%] nordic-subtle rounded-xl px-3.5 py-2 text-[12px]"
-                  >
-                    <summary className="flex items-center gap-1.5 font-mono text-[var(--text-primary)] cursor-pointer select-none">
-                      <Wrench className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-                      <span className="font-medium">{msg.tool_name || "tool"}</span>
-                      <span className="text-[var(--text-muted)] truncate ml-1">
-                        — {t("点击查看工具返回详情", "Click to inspect tool output")}
-                      </span>
-                    </summary>
-                    <pre className="mt-2 font-mono text-[11.5px] text-[var(--text-secondary)] whitespace-pre-wrap break-all overflow-x-auto">
-                      {msg.content}
-                    </pre>
-                  </motion.details>
-                );
+                return <AgentToolCard key={msg.id} msg={msg} />;
               }
               return (
                 <motion.div
@@ -550,6 +536,24 @@ export const AgentView: React.FC<AgentViewProps> = ({
           </>
         )}
       </div>
+
+      <SelectionPopover
+        containerRef={scrollRef}
+        actionLabel={t("引用", "Quote")}
+        shortcutHint="Ctrl+L"
+        enableCtrlL
+        onAction={(selectedText) => {
+          const trimmed = selectedText.slice(0, 3500).trim();
+          if (!trimmed) return;
+          const lineCount = trimmed.split(/\r?\n/).length;
+          onAddQuote({
+            source: t("Agent 回复", "Agent Reply"),
+            content: trimmed,
+            lineCount,
+          });
+          inputRef.current?.focus();
+        }}
+      />
 
       {/* Bottom Input with @ Mention Popover & Clipboard Screenshot Support */}
       <div className="relative shrink-0">

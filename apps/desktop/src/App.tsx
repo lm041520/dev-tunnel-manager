@@ -1293,6 +1293,12 @@ export const App: React.FC = () => {
               localServices={snapshot.config.local_services ?? []}
               tunnels={activeProfile?.tunnels ?? []}
               quotedLogs={agentQuotes}
+              onAddQuote={(quote) => {
+                setAgentQuotes((prev) => [
+                  ...prev.slice(-3),
+                  { id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, ...quote },
+                ]);
+              }}
               onRemoveQuote={(id) =>
                 setAgentQuotes((prev) => prev.filter((q) => q.id !== id))
               }

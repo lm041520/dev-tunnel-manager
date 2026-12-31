@@ -41,6 +41,7 @@ import type { LocalServiceConfig, LocalServiceRuntimeStatus } from "../types";
 import { SpotlightCard } from "../components/SpotlightCard";
 import { useI18n } from "../lib/i18n";
 import { Modal } from "../components/Modal";
+import { SelectionPopover } from "../components/SelectionPopover";
 import { formatUptime } from "../lib/format";
 
 const ANSI_RE = /\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])/g;
@@ -427,6 +428,7 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
   const [logFilter, setLogFilter] = useState("");
   const [autoScroll, setAutoScroll] = useState(true);
   const [logCtxMenu, setLogCtxMenu] = useState<{ x: number; y: number; selected: string } | null>(null);
+  const logBodyRef = useRef<HTMLDivElement>(null);
   const logEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -851,6 +853,7 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
               </div>
 
               <div
+                ref={logBodyRef}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   const sel = window.getSelection()?.toString().trim() ?? "";
@@ -885,6 +888,23 @@ export const LocalServicesView: React.FC<LocalServicesViewProps> = ({
                 )}
                 <div ref={logEndRef} />
               </div>
+
+              <SelectionPopover
+                containerRef={logBodyRef}
+                actionLabel={t("问 Agent", "Ask Agent")}
+                onAction={(selectedText) => {
+                  const trimmed = selectedText.slice(0, 3500).trim();
+                  if (!trimmed) return;
+                  const lineCount = trimmed.split(/\r?\n/).length;
+                  setLogCtxMenu(null);
+                  setLogServiceId(null);
+                  onQuoteToAgent({
+                    source: activeLogService.name,
+                    content: trimmed,
+                    lineCount,
+                  });
+                }}
+              />
 
               {logCtxMenu && (
                 <div

@@ -1065,7 +1065,7 @@ Core Rules:
                     .await;
                 let sanitized = sanitize_tool_output(&raw_result, &known_secret_refs);
 
-                let ui_preview: String = sanitized.chars().take(240).collect();
+                let ui_preview: String = sanitized.chars().take(4096).collect();
                 self.push_message(
                     facade,
                     AgentRole::Tool,
