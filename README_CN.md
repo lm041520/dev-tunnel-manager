@@ -25,9 +25,13 @@
 | :---: | :---: |
 | ![本地服务托管](./docs/screenshots/local-services.png) | ![容器与磁盘](./docs/screenshots/docker.png) |
 
-| 轻量查库台（SQL / Cypher / Redis 高亮） | 内置轻量运维 Agent |
+| 轻量查库台（SQL / Cypher / Redis 高亮） | 数据同步与云端实验快照 |
 | :---: | :---: |
-| ![轻量查库](./docs/screenshots/data-query.png) | ![运维 Agent](./docs/screenshots/agent.png) |
+| ![轻量查库](./docs/screenshots/data-query.png) | ![数据同步](./docs/screenshots/sync.png) |
+
+| 内置运维 Agent（折叠工具组 · 增强表格 · 项目经验记忆 · Token 缓存命中） |
+| :---: |
+| ![运维 Agent](./docs/screenshots/agent.png) |
 
 ---
 

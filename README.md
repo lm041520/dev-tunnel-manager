@@ -25,9 +25,13 @@ English | [简体中文](./README_CN.md)
 | :---: | :---: |
 | ![Local Services](./docs/screenshots/local-services.png) | ![Docker Containers](./docs/screenshots/docker.png) |
 
-| Lightweight DB Console (SQL / Cypher / Redis) | Built-In Ops Agent |
+| Lightweight DB Console (SQL / Cypher / Redis) | Data Sync & Cloud Checkpoints |
 | :---: | :---: |
-| ![Data Query](./docs/screenshots/data-query.png) | ![Ops Agent](./docs/screenshots/agent.png) |
+| ![Data Query](./docs/screenshots/data-query.png) | ![Data Sync](./docs/screenshots/sync.png) |
+
+| Built-In Ops Agent (Tool Groups, Tables, Project Memory & Token Cache) |
+| :---: |
+| ![Ops Agent](./docs/screenshots/agent.png) |
 
 ---
 
